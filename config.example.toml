@@ -18,6 +18,8 @@ prune_build_cache = true   # Remove build cache during prune
 # node_exec = ["rdctl", "shell", "--", "sudo"]   # prefix to run on the node
 # kube_context = "rancher-desktop"                # cluster whose specs mark images in use
 # trim_paths = ["/mnt/data"]                      # mount points `jt k3s trim` discards
+# reference_context = "lke560651-ctx"             # prod cluster `jt doctor` compares versions with
+# version_lag_warn = 1                            # minor versions local may lag before a warning
 
 [disk]
 scan_paths = ["~/"]        # Roots scanned for large files/dirs

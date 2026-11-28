@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from janitor.config import K3sConfig
+from janitor.models.common import HealthStatus
 from janitor.models.k3s import (
     BuildCache,
     K3sImage,
@@ -15,6 +17,8 @@ from janitor.models.k3s import (
     K3sNode,
     K3sPod,
     K3sStatus,
+    K3sVersion,
+    K3sVersionCheck,
     repository_of,
 )
 from janitor.services.shell import ShellRunner, which
@@ -376,6 +380,79 @@ class K3sService:
                 )
             )
         return pods
+
+    # --- version drift (SB-1833) ----------------------------------------------
+
+    def server_version(self, context: str | None) -> K3sVersion | None:
+        """Server version of the cluster behind ``context``, or ``None`` if unreadable.
+
+        ``None`` context means kubectl's current one. The timeout is short:
+        `jt doctor` must stay fast when a cluster (or the route to it) is down.
+        """
+        command = ["kubectl", *(["--context", context] if context else []), "version"]
+        result = self.runner.run([*command, "-o", "json"], timeout=5)
+        if not result.ok:
+            return None
+        data = self._load(result.stdout)
+        server = data.get("serverVersion") if isinstance(data, dict) else None
+        if not isinstance(server, dict):
+            return None
+        git_version = str(server.get("gitVersion") or "")
+        # ``minor`` can carry a suffix ("36+" on managed clusters).
+        major = re.match(r"\d+", str(server.get("major") or ""))
+        minor = re.match(r"\d+", str(server.get("minor") or ""))
+        if major and minor:
+            return K3sVersion(major=int(major[0]), minor=int(minor[0]), git_version=git_version)
+        parsed = re.match(r"v?(\d+)\.(\d+)", git_version)
+        if parsed is None:
+            return None
+        return K3sVersion(major=int(parsed[1]), minor=int(parsed[2]), git_version=git_version)
+
+    def version_check(self) -> K3sVersionCheck | None:
+        """Does the local cluster lag the reference cluster? ``None`` without kubectl.
+
+        Unknown, never a warning, when no reference is configured or either
+        cluster can't be reached: a laptop off the VPN is not unhealthy.
+        """
+        if which("kubectl") is None:
+            return None
+        reference = self.config.reference_context
+        if not reference:
+            return K3sVersionCheck(
+                status=HealthStatus.UNKNOWN,
+                detail="no reference cluster — set `k3s.reference_context`",
+            )
+        local = self.server_version(self.kube_context)
+        if local is None:
+            return K3sVersionCheck(
+                status=HealthStatus.UNKNOWN, detail="local cluster unreachable (VM stopped?)"
+            )
+        ref = self.server_version(reference)
+        if ref is None:
+            return K3sVersionCheck(
+                status=HealthStatus.UNKNOWN,
+                detail=f"reference cluster `{reference}` unreachable",
+                local=local,
+            )
+        versions = f"local v{local.release}, prod v{ref.release}"
+        if local.major != ref.major:
+            behind = local.major < ref.major
+            lag_text = f"{ref.major - local.major} major(s) behind"
+        else:
+            lag = ref.minor - local.minor
+            behind = lag > self.config.version_lag_warn
+            lag_text = f"{lag} minor{'' if lag == 1 else 's'} behind"
+        if not behind:
+            return K3sVersionCheck(
+                status=HealthStatus.OK, detail=versions, local=local, reference=ref
+            )
+        hint = f"; rdctl set --kubernetes.version={ref.release}" if self.is_rancher else ""
+        return K3sVersionCheck(
+            status=HealthStatus.WARN,
+            detail=f"{versions} — {lag_text}{hint}",
+            local=local,
+            reference=ref,
+        )
 
     def cleanup_completed_jobs(self) -> list[str]:
         """Delete succeeded jobs across all namespaces. Honors dry-run.

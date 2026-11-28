@@ -137,6 +137,18 @@ def doctor(ctx: typer.Context) -> None:
             m_detail,
         )
 
+    # k3s version drift (SB-1833): local sat on 1.32 while prod moved to 1.36.
+    # Only with kubectl installed; unknown (unset / unreachable) never warns.
+    version = k3s.version_check()
+    if version is not None:
+        if version.status is HealthStatus.WARN and worst is HealthStatus.OK:
+            worst = HealthStatus.WARN
+        table.add_row(
+            "k3s version",
+            f"[{version.status.style}]{version.status.icon} {version.status.value}[/]",
+            version.detail,
+        )
+
     console.print(table)
     summary = {
         HealthStatus.OK: "[ok]All systems healthy.[/]",
