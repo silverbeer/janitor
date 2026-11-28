@@ -2,9 +2,22 @@
 
 from __future__ import annotations
 
+import re
+
 from pydantic import BaseModel, Field
 
-__all__ = ["BuildCache", "K3sImage", "K3sMaintainResult", "K3sNode", "K3sPod", "K3sStatus"]
+from janitor.models.common import HealthStatus
+
+__all__ = [
+    "BuildCache",
+    "K3sImage",
+    "K3sMaintainResult",
+    "K3sNode",
+    "K3sPod",
+    "K3sStatus",
+    "K3sVersion",
+    "K3sVersionCheck",
+]
 
 
 class K3sNode(BaseModel):
@@ -123,6 +136,34 @@ class K3sMaintainResult(BaseModel):
     trim: str = ""
     """``fstrim -v`` output: what the VM gave back to the host."""
     failures: list[str] = Field(default_factory=list)
+
+
+class K3sVersion(BaseModel):
+    """A cluster's server version (``kubectl version -o json`` -> ``serverVersion``)."""
+
+    major: int
+    minor: int
+    git_version: str = ""
+    """e.g. ``v1.36.6+k3s1``; may be empty."""
+
+    @property
+    def release(self) -> str:
+        """``1.36.6`` from ``v1.36.6+k3s1``; ``1.36`` when there is no patch."""
+        match = re.match(r"v?(\d+\.\d+\.\d+)", self.git_version)
+        return match.group(1) if match else f"{self.major}.{self.minor}"
+
+
+class K3sVersionCheck(BaseModel):
+    """Local cluster's Kubernetes version against the reference (prod) cluster.
+
+    Rancher Desktop sat on 1.32 while prod LKE moved to 1.36 and nothing said so
+    (SB-1833). Never ERROR: a lagging dev cluster is drift, not an outage.
+    """
+
+    status: HealthStatus
+    detail: str
+    local: K3sVersion | None = None
+    reference: K3sVersion | None = None
 
 
 def repository_of(ref: str) -> str:

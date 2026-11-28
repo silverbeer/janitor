@@ -128,6 +128,22 @@ class K3sConfig(BaseModel):
         ge=1,
         description="`jt doctor` warns when the last real maintain run is older than this.",
     )
+    reference_context: str | None = Field(
+        default=None,
+        description=(
+            "kubectl context of the reference (prod) cluster, e.g. 'lke560651-ctx'. "
+            "`jt doctor` compares the local cluster's Kubernetes minor version to it. "
+            "Default: none (the check reports unknown)."
+        ),
+    )
+    version_lag_warn: int = Field(
+        default=1,
+        ge=0,
+        description=(
+            "`jt doctor` warns when the local cluster is more than this many Kubernetes "
+            "minor versions behind `reference_context`."
+        ),
+    )
 
 
 class DiskConfig(BaseModel):

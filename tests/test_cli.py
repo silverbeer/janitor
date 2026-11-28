@@ -232,3 +232,94 @@ def test_doctor_no_build_cache_row_without_vm(
     monkeypatch.setattr("janitor.services.k3s.which", lambda _: None)
     out = _doctor_with_disk(monkeypatch, 10)
     assert "k3s build cache" not in out
+
+
+# --- k3s version row (SB-1833) -------------------------------------------------
+
+
+def _doctor_with_versions(
+    fake: FakeRunner, monkeypatch: pytest.MonkeyPatch, local: str, prod: str | None
+) -> str:
+    monkeypatch.setenv("JANITOR_K3S__REFERENCE_CONTEXT", "lke-ctx")
+    monkeypatch.setattr("janitor.services.k3s.which", lambda name: f"/bin/{name}")
+    fake.stub(["kubectl", "--context", "rancher-desktop", "version"], stdout=local)
+    if prod is None:
+        fake.stub(["kubectl", "--context", "lke-ctx", "version"], returncode=1)
+    else:
+        fake.stub(["kubectl", "--context", "lke-ctx", "version"], stdout=prod)
+    result = runner.invoke(app, ["doctor"], env={"COLUMNS": "250"})
+    assert result.exit_code == 0
+    return result.stdout
+
+
+def _server(git: str) -> str:
+    major, minor = git.lstrip("v").split(".")[:2]
+    return json.dumps({"serverVersion": {"major": major, "minor": minor, "gitVersion": git}})
+
+
+def _healthy_rest(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pathlib import Path
+
+    from janitor.models.common import HealthStatus, ToolCheck
+    from janitor.models.disk import DiskUsage
+
+    monkeypatch.setattr(
+        "janitor.services.system.SystemService.all_checks",
+        lambda self: [
+            ToolCheck(name="Python", available=True, status=HealthStatus.OK, version="3.14.0")
+        ],
+    )
+    monkeypatch.setattr(
+        "janitor.services.disk.DiskService.usage",
+        lambda self, path=None: DiskUsage(path=Path("/"), total=100, used=10, free=90),
+    )
+
+
+def test_doctor_warns_when_local_k3s_lags_prod(
+    patched_runner: FakeRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _healthy_rest(monkeypatch)
+    out = _doctor_with_versions(
+        patched_runner, monkeypatch, _server("v1.32.6+k3s1"), _server("v1.36.6")
+    )
+    assert "k3s version" in out
+    assert "4 minors behind" in out
+    assert "rdctl set --kubernetes.version=1.36.6" in out
+    assert "need attention" in out
+
+
+def test_doctor_k3s_version_in_step_is_ok(
+    patched_runner: FakeRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _healthy_rest(monkeypatch)
+    out = _doctor_with_versions(
+        patched_runner, monkeypatch, _server("v1.36.6+k3s1"), _server("v1.36.6")
+    )
+    assert "k3s version" in out and "local v1.36.6, prod v1.36.6" in out
+    assert "All systems healthy" in out
+
+
+def test_doctor_unreachable_prod_is_unknown_not_a_warning(
+    patched_runner: FakeRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _healthy_rest(monkeypatch)
+    out = _doctor_with_versions(patched_runner, monkeypatch, _server("v1.32.6+k3s1"), None)
+    assert "`lke-ctx` unreachable" in out
+    assert "All systems healthy" in out
+
+
+def test_doctor_k3s_version_unknown_without_reference(
+    patched_runner: FakeRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JANITOR_K3S__REFERENCE_CONTEXT", "")
+    monkeypatch.setattr("janitor.services.k3s.which", lambda name: f"/bin/{name}")
+    out = _doctor_with_disk(monkeypatch, 10)
+    assert "k3s version" in out and "reference_context" in out
+    assert "All systems healthy" in out
+
+
+def test_doctor_no_k3s_version_row_without_kubectl(
+    patched_runner: FakeRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("janitor.services.k3s.which", lambda _: None)
+    assert "k3s version" not in _doctor_with_disk(monkeypatch, 10)
