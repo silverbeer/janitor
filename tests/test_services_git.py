@@ -396,7 +396,10 @@ class TestSchedule:
         assert data["Label"] == "x.y"
         assert data["ProgramArguments"][-2:] == ["git", "prune"]
         assert data["StartCalendarInterval"] == {"Hour": 3, "Minute": 30}
-        assert "/opt/homebrew/bin" in data["EnvironmentVariables"]["PATH"]
+        path = data["EnvironmentVariables"]["PATH"].split(":")
+        assert "/opt/homebrew/bin" in path
+        # rdctl lives here; without it scheduled k3s maintain runs bare `k3s` (SB-1951)
+        assert str(Path.home() / ".rd" / "bin") in path
 
     def test_install_status_uninstall(self, tmp_path: Path) -> None:
         fake = FakeRunner()
