@@ -15,10 +15,13 @@ from janitor.services.shell import ShellRunner
 
 __all__ = ["LaunchAgent", "build_plist"]
 
-#: launchd starts jobs with a bare PATH; git, gh, du and jt all need to resolve.
+#: launchd starts jobs with a bare PATH; git, gh, du, jt and rdctl all need to resolve.
+#: ``~/.rd/bin`` is where Rancher Desktop installs ``rdctl``: without it the k3s
+#: service cannot detect the Rancher VM and runs a bare ``k3s`` on the host (SB-1951).
 _PATH = ":".join(
     [
         str(Path.home() / ".local" / "bin"),
+        str(Path.home() / ".rd" / "bin"),
         "/opt/homebrew/bin",
         "/usr/local/bin",
         "/usr/bin",
