@@ -187,3 +187,12 @@ def test_supabase_resolved_password(tmp_path: Path) -> None:
     assert sb.resolved_password("stk", email="someone@x.com", role=None) == "fan123"
     # sync targets = user_passwords keys
     assert sb.sync_targets("stk") == ["owner@x.com"]
+
+
+def test_k3s_stale_days_follows_the_cadence() -> None:
+    """SB-1990: a daily maintain job three days silent is stale; a weekly one is not."""
+    from janitor.config import K3sConfig
+
+    assert K3sConfig().stale_days == 10
+    assert K3sConfig(schedule_daily=True).stale_days == 2
+    assert K3sConfig(schedule_daily=True, stale_after_days=1).stale_days == 1

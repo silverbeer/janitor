@@ -26,7 +26,9 @@ from janitor.utils.prompt import confirm
 
 app = typer.Typer(no_args_is_help=True, help="Kubernetes / k3s cluster housekeeping.")
 
-schedule_app = typer.Typer(no_args_is_help=True, help="Run `jt k3s maintain` weekly via launchd.")
+schedule_app = typer.Typer(
+    no_args_is_help=True, help="Run `jt k3s maintain` weekly (or daily) via launchd."
+)
 app.add_typer(schedule_app, name="schedule")
 
 LAUNCHD_LABEL = "com.silverbeer.janitor.k3s-maintain"
@@ -297,15 +299,15 @@ def maintain(
 
 def _when(state: AppState) -> str:
     cfg = state.config.k3s
-    return (
-        f"weekly on {WEEKDAYS[cfg.schedule_weekday]} at "
-        f"{cfg.schedule_hour:02d}:{cfg.schedule_minute:02d}"
-    )
+    at = f"{cfg.schedule_hour:02d}:{cfg.schedule_minute:02d}"
+    if cfg.schedule_daily:
+        return f"daily at {at}"
+    return f"weekly on {WEEKDAYS[cfg.schedule_weekday]} at {at}"
 
 
 @schedule_app.command("install")
 def schedule_install(ctx: typer.Context) -> None:
-    """Install (or refresh) the weekly `jt --yes k3s maintain` LaunchAgent."""
+    """Install (or refresh) the `jt --yes k3s maintain --notify` LaunchAgent."""
     state: AppState = ctx.obj
     cfg = state.config.k3s
     if sys.platform != "darwin":
@@ -319,7 +321,7 @@ def schedule_install(ctx: typer.Context) -> None:
     plist = build_plist(
         label=LAUNCHD_LABEL,
         program=[jt, "--yes", "k3s", "maintain", "--notify"],
-        weekday=cfg.schedule_weekday,
+        weekday=None if cfg.schedule_daily else cfg.schedule_weekday,
         hour=cfg.schedule_hour,
         minute=cfg.schedule_minute,
         log_file=cfg.log_file,

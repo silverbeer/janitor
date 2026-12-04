@@ -118,16 +118,29 @@ class K3sConfig(BaseModel):
         default_factory=lambda: Path.home() / "Library" / "Logs" / "janitor" / "k3s-maintain.log",
         description="Where the scheduled run writes its output.",
     )
+    schedule_daily: bool = Field(
+        default=False,
+        description=(
+            "Run every day instead of weekly. Space freed inside the VM only returns "
+            "to the host on fstrim, so busy weeks need it (SB-1990)."
+        ),
+    )
     schedule_weekday: int = Field(
         default=0, ge=0, le=6, description="Weekly run day (launchd: 0 = Sunday)."
     )
-    schedule_hour: int = Field(default=4, ge=0, le=23, description="Weekly run hour (local).")
-    schedule_minute: int = Field(default=0, ge=0, le=59, description="Weekly run minute.")
+    schedule_hour: int = Field(default=4, ge=0, le=23, description="Run hour (local).")
+    schedule_minute: int = Field(default=0, ge=0, le=59, description="Run minute.")
     stale_after_days: int = Field(
         default=10,
         ge=1,
         description="`jt doctor` warns when the last real maintain run is older than this.",
     )
+
+    @property
+    def stale_days(self) -> int:
+        """The doctor threshold for the cadence: a daily job is stale after 2 days."""
+        return min(self.stale_after_days, 2) if self.schedule_daily else self.stale_after_days
+
     reference_context: str | None = Field(
         default=None,
         description=(
