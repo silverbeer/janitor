@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 
 from janitor.models.docker import (
     DockerImage,
+    DockerMaintainResult,
     DockerUsage,
     DockerUsageRecord,
     DockerVolume,
@@ -220,6 +221,51 @@ class DockerService:
             total += usage.reclaimable_for("Build Cache")
         return total
 
+    def maintain(self, *, build_cache: bool = True) -> DockerMaintainResult:
+        """Unattended upkeep: superseded tags, then the safe prune. Never volumes.
+
+        What the weekly schedule runs (SB-1993). Volumes are never touched, whatever
+        the config says: an unused volume can be another project's local database.
+        Each step runs even if an earlier one failed; failures are collected, not
+        raised, so the run is always reported.
+        """
+        result = DockerMaintainResult(
+            ran_at=datetime.now(UTC).isoformat(timespec="seconds"),
+            dry_run=self.runner.dry_run,
+        )
+        if not self.is_available():
+            result.failures.append("docker unavailable (CLI missing or daemon down)")
+            return result
+        before = self.usage().total_size
+
+        stale = self.stale_images()
+        result.stale_found = len(stale)
+        removed = self.remove_images([image.reference for image in stale])
+        result.stale_removed = len(removed)
+
+        for cmd in self._prune_commands(all_images=False, volumes=False, build_cache=build_cache):
+            outcome = self.runner.run(cmd, mutating=True, timeout=300)
+            result.pruned.append(" ".join(cmd))
+            if not outcome.ok:
+                reason = (outcome.stderr.strip().splitlines() or ["failed"])[-1]
+                result.failures.append(f"{' '.join(cmd)}: {reason}")
+
+        if not self.runner.dry_run:
+            result.freed = max(before - self.usage().total_size, 0)
+        return result
+
+    @staticmethod
+    def _prune_commands(*, all_images: bool, volumes: bool, build_cache: bool) -> list[list[str]]:
+        system_cmd = ["docker", "system", "prune", "--force"]
+        if all_images:
+            system_cmd.append("--all")
+        if volumes:
+            system_cmd.append("--volumes")
+        commands = [system_cmd]
+        if build_cache:
+            commands.append(["docker", "builder", "prune", "--force"])
+        return commands
+
     def prune(
         self,
         *,
@@ -232,18 +278,10 @@ class DockerService:
         Returns:
             The list of command descriptions that were run (or would run).
         """
-        commands: list[list[str]] = []
-        system_cmd = ["docker", "system", "prune", "--force"]
-        if all_images:
-            system_cmd.append("--all")
-        if volumes:
-            system_cmd.append("--volumes")
-        commands.append(system_cmd)
-        if build_cache:
-            commands.append(["docker", "builder", "prune", "--force"])
-
         descriptions: list[str] = []
-        for cmd in commands:
+        for cmd in self._prune_commands(
+            all_images=all_images, volumes=volumes, build_cache=build_cache
+        ):
             self.runner.run(cmd, mutating=True, timeout=300)
             descriptions.append(" ".join(cmd))
         return descriptions

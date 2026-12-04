@@ -2,17 +2,30 @@
 
 from __future__ import annotations
 
+import sys
+
 import typer
 from rich.table import Table
 
+from janitor.commands._notify import send_all
 from janitor.context import AppState
-from janitor.models.docker import DockerImage
+from janitor.models.docker import DockerImage, DockerMaintainResult
 from janitor.services.docker import DockerService
+from janitor.services.notify import docker_maintain_event
+from janitor.services.schedule import LaunchAgent, build_plist
+from janitor.services.shell import which
 from janitor.utils.console import console, err_console
 from janitor.utils.format import format_bytes
 from janitor.utils.prompt import confirm
 
 app = typer.Typer(no_args_is_help=True, help="Docker disk and image housekeeping.")
+schedule_app = typer.Typer(
+    no_args_is_help=True, help="Run `jt docker maintain` weekly via launchd."
+)
+app.add_typer(schedule_app, name="schedule")
+
+LAUNCHD_LABEL = "com.silverbeer.janitor.docker-maintain"
+WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
 
 
 def _service(ctx: typer.Context) -> DockerService | None:
@@ -232,3 +245,104 @@ def volumes(ctx: typer.Context) -> None:
             "[ok]yes[/]" if volume.in_use else "[warn]no[/]",
         )
     console.print(table)
+
+
+# ---------------------------------------------------------------- maintain
+
+
+def _summary(result: DockerMaintainResult) -> str:
+    return (
+        f"{result.stale_removed} of {result.stale_found} stale image(s) removed, "
+        f"{format_bytes(result.freed)} freed; {len(result.failures)} failure(s)"
+    )
+
+
+@app.command()
+def maintain(
+    ctx: typer.Context,
+    notify: bool = typer.Option(
+        False,
+        "--notify",
+        help="Report the result through sb-notify: info when it worked, error when not.",
+    ),
+) -> None:
+    """Unattended upkeep: superseded tags, then the safe prune. Never volumes (SB-1993)."""
+    state: AppState = ctx.obj
+    if not state.dry_run and not confirm(
+        "Remove superseded images, then run the safe prune?", assume_yes=state.assume_yes
+    ):
+        console.print("[muted]Aborted.[/muted]")
+        raise typer.Exit(code=0)
+    service = DockerService(runner=state.runner)
+    with console.status("[info]Maintaining Docker...", spinner="dots"):
+        result = service.maintain(build_cache=state.config.docker.prune_build_cache)
+    verb = "Would free" if result.dry_run else "Done"
+    console.print(f"[ok]{verb}:[/] {_summary(result)}")
+    for line in result.failures:
+        err_console.print(f"[err]✗ {line}[/]")
+    if notify:
+        event = docker_maintain_event(result, _summary(result), host=state.config.notify.host)
+        send_all(state, [event])
+    if result.failures:
+        raise typer.Exit(code=1)
+
+
+# ---------------------------------------------------------------- schedule
+
+
+def _when(state: AppState) -> str:
+    cfg = state.config.docker
+    return (
+        f"weekly on {WEEKDAYS[cfg.schedule_weekday]} at "
+        f"{cfg.schedule_hour:02d}:{cfg.schedule_minute:02d}"
+    )
+
+
+@schedule_app.command("install")
+def schedule_install(ctx: typer.Context) -> None:
+    """Install (or refresh) the `jt --yes docker maintain --notify` LaunchAgent."""
+    state: AppState = ctx.obj
+    cfg = state.config.docker
+    if sys.platform != "darwin":
+        console.print("[err]launchd scheduling is macOS-only.[/]")
+        raise typer.Exit(code=1)
+    jt = which("jt")
+    if jt is None:
+        console.print("[err]`jt` is not on PATH — install it with `uv tool install` first.[/]")
+        raise typer.Exit(code=1)
+    agent = LaunchAgent(state.runner, LAUNCHD_LABEL)
+    plist = build_plist(
+        label=LAUNCHD_LABEL,
+        program=[jt, "--yes", "docker", "maintain", "--notify"],
+        weekday=cfg.schedule_weekday,
+        hour=cfg.schedule_hour,
+        minute=cfg.schedule_minute,
+        log_file=cfg.log_file,
+    )
+    if not agent.install(plist, log_file=cfg.log_file):
+        console.print("[err]launchctl refused the job — see `launchctl print`.[/]")
+        raise typer.Exit(code=1)
+    console.print(
+        f"[ok]Scheduled {_when(state)}.[/] [muted]{agent.plist_path} → log {cfg.log_file}[/muted]"
+    )
+
+
+@schedule_app.command("status")
+def schedule_status(ctx: typer.Context) -> None:
+    """Show whether the job is loaded."""
+    state: AppState = ctx.obj
+    agent = LaunchAgent(state.runner, LAUNCHD_LABEL)
+    loaded = agent.loaded()
+    console.print(
+        f"LaunchAgent: {'[ok]loaded[/]' if loaded else '[warn]not loaded[/]'} "
+        f"[muted]({agent.plist_path})[/muted]"
+    )
+    console.print(f"Runs {_when(state)}; log {state.config.docker.log_file}")
+
+
+@schedule_app.command("uninstall")
+def schedule_uninstall(ctx: typer.Context) -> None:
+    """Remove the LaunchAgent."""
+    state: AppState = ctx.obj
+    removed = LaunchAgent(state.runner, LAUNCHD_LABEL).uninstall()
+    console.print("[ok]Removed.[/]" if removed else "[muted]Nothing was installed.[/muted]")
