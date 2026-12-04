@@ -75,3 +75,18 @@ class DockerVolume(BaseModel):
     driver: str = "local"
     size: int = 0
     in_use: bool = False
+
+
+class DockerMaintainResult(BaseModel):
+    """Outcome of one `jt docker maintain` run (SB-1993)."""
+
+    ran_at: str
+    dry_run: bool = False
+    stale_found: int = 0
+    stale_removed: int = 0
+    pruned: list[str] = Field(default_factory=list)
+    """The prune commands that ran (or would run)."""
+    freed: int = 0
+    """Drop in `docker system df` total size. Docker Desktop hands the space back
+    to the Mac lazily, so the host may see less, later."""
+    failures: list[str] = Field(default_factory=list)

@@ -160,6 +160,9 @@ exit code — the alert path must not break the job it reports on.
   is not.
 - `jt k3s schedule install` now passes `--notify`: `info` on success, `error` on
   any failure or crash. Re-run it after upgrading jt so the plist picks that up.
+- `jt docker schedule install` runs `jt --yes docker maintain --notify` on
+  Sundays at 04:30: superseded tags, then the safe prune. **Never volumes**:
+  an unused volume can be another project's local Supabase database.
 - **Secrets:** launchd jobs never load `~/.zshenv`, so there is no 1Password
   token in their environment. `[notify] secret_refs` maps an env var NAME to an
   `op://` reference; jt resolves it with `op read` at send time (using

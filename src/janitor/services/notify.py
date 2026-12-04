@@ -20,11 +20,12 @@ from collections.abc import Sequence
 from janitor.config import NotifyConfig
 from janitor.logging import get_logger
 from janitor.models.common import HealthStatus
+from janitor.models.docker import DockerMaintainResult
 from janitor.models.k3s import K3sMaintainResult
 from janitor.models.notify import DoctorRow, NotifyEvent, NotifyOutcome, NotifyResult
 from janitor.services.shell import ShellRunner, which
 
-__all__ = ["SOURCE", "Notifier", "doctor_events", "maintain_event"]
+__all__ = ["SOURCE", "Notifier", "docker_maintain_event", "doctor_events", "maintain_event"]
 
 logger = get_logger(__name__)
 
@@ -96,6 +97,27 @@ def maintain_event(
         kind="jt.k3s.maintain",
         title=f"k3s maintain ok on {where}",
         body=body,
+    )
+
+
+def docker_maintain_event(
+    result: DockerMaintainResult, summary: str, *, host: str | None = None
+) -> NotifyEvent:
+    """The event for one `jt docker maintain` run: ``error`` on any failure, else ``info``."""
+    where = host or _host()
+    if result.failures:
+        return NotifyEvent(
+            level="error",
+            kind="jt.docker.maintain",
+            title=f"docker maintain failed on {where}: {len(result.failures)} failure(s)",
+            body="\n".join([*result.failures, "", summary]),
+            dedupe_key=f"jt:docker-maintain:{where}:failed",
+        )
+    return NotifyEvent(
+        level="info",
+        kind="jt.docker.maintain",
+        title=f"docker maintain ok on {where}",
+        body=summary,
     )
 
 

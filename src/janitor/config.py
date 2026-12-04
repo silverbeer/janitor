@@ -70,6 +70,19 @@ class DockerConfig(BaseModel):
         default=True,
         description="Remove build cache during reclaim.",
     )
+    log_file: ExpandedPath = Field(
+        default_factory=lambda: (
+            Path.home() / "Library" / "Logs" / "janitor" / "docker-maintain.log"
+        ),
+        description="Where the scheduled `jt docker maintain` writes its output (SB-1993).",
+    )
+    schedule_weekday: int = Field(
+        default=0, ge=0, le=6, description="Weekly run day (launchd: 0 = Sunday)."
+    )
+    schedule_hour: int = Field(default=4, ge=0, le=23, description="Run hour (local).")
+    schedule_minute: int = Field(
+        default=30, ge=0, le=59, description="Run minute; after k3s maintain at 04:00."
+    )
 
 
 class K3sConfig(BaseModel):
