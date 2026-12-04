@@ -36,23 +36,33 @@ def build_plist(
     *,
     label: str,
     program: list[str],
-    hour: int,
-    minute: int,
     log_file: Path,
+    hour: int | None = None,
+    minute: int = 0,
     weekday: int | None = None,
+    every_seconds: int | None = None,
 ) -> bytes:
-    """The LaunchAgent plist for a job at ``hour:minute`` local time.
+    """The LaunchAgent plist for a job at ``hour:minute`` local time, or every N seconds.
 
-    Daily by default; ``weekday`` (launchd numbering, 0 = Sunday) makes it weekly.
+    With ``hour``: daily, or weekly when ``weekday`` (launchd numbering, 0 = Sunday)
+    is set. With ``every_seconds``: a fixed interval (``StartInterval``), for
+    checks that should not wait a day. Exactly one of the two.
     """
-    interval = {"Hour": hour, "Minute": minute}
-    if weekday is not None:
-        interval["Weekday"] = weekday
+    if (hour is None) == (every_seconds is None):
+        raise ValueError("give exactly one of hour or every_seconds")
+    when: dict[str, object]
+    if every_seconds is not None:
+        when = {"StartInterval": every_seconds}
+    else:
+        calendar = {"Hour": hour, "Minute": minute}
+        if weekday is not None:
+            calendar["Weekday"] = weekday
+        when = {"StartCalendarInterval": calendar}
     return plistlib.dumps(
         {
             "Label": label,
             "ProgramArguments": program,
-            "StartCalendarInterval": interval,
+            **when,
             "EnvironmentVariables": {"PATH": _PATH, "HOME": str(Path.home())},
             "StandardOutPath": str(log_file),
             "StandardErrorPath": str(log_file),

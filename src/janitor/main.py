@@ -6,7 +6,7 @@ import typer
 from rich.panel import Panel
 
 from janitor.commands import brew, disk, docker, git, k3s, logs, secrets, supabase
-from janitor.commands.doctor import doctor as doctor_command
+from janitor.commands import doctor as doctor_cmd
 from janitor.config import load_config
 from janitor.context import AppState
 from janitor.logging import configure_logging, get_logger
@@ -64,12 +64,6 @@ def main(
 
 
 @app.command()
-def doctor(ctx: typer.Context) -> None:
-    """Run a full system health check."""
-    doctor_command(ctx)
-
-
-@app.command()
 def version() -> None:
     """Show the Janitor version."""
     console.print(
@@ -81,6 +75,7 @@ def version() -> None:
     )
 
 
+app.add_typer(doctor_cmd.app, name="doctor")
 app.add_typer(docker.app, name="docker")
 app.add_typer(disk.app, name="disk")
 app.add_typer(brew.app, name="brew")
