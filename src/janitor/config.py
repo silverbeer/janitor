@@ -463,6 +463,56 @@ class GitConfig(BaseModel):
     )
 
 
+class NotifyConfig(BaseModel):
+    """Alerts through sb-notify (SB-1840): jt says what happened, sb-notify routes it."""
+
+    enabled: bool = Field(default=True, description="Master switch for every `--notify`.")
+    host: str | None = Field(
+        default=None,
+        description=(
+            "Machine name in alert titles. Unset uses the hostname, which on a Mac is "
+            "often whatever the router assigned (`Mac`)."
+        ),
+    )
+    command: str = Field(
+        default="sb-notify", description="The sb-notify executable, on PATH or absolute."
+    )
+    config_file: ExpandedPath | None = Field(
+        default=None,
+        description="Passed as `sb-notify --config`; unset uses sb-notify's own lookup.",
+    )
+    secret_refs: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Env var NAME -> `op://` reference, e.g. SB_NOTIFY_SLACK_ALERTS_WEBHOOK = "
+            "'op://agents/sb-slack/alerts-webhook'. Read with `op read` at send time and "
+            "given only to sb-notify's environment: never logged, never written to a plist."
+        ),
+    )
+    op_token_file: ExpandedPath | None = Field(
+        default=None,
+        description=(
+            "1Password service-account token file, used for `op read` when "
+            "OP_SERVICE_ACCOUNT_TOKEN is unset. launchd jobs never load ~/.zshenv."
+        ),
+    )
+    timeout_seconds: float = Field(
+        default=60.0, gt=0, description="Upper bound on one sb-notify send."
+    )
+
+
+class DoctorConfig(BaseModel):
+    """`jt doctor schedule`: run `jt doctor --notify` every few hours (SB-1840)."""
+
+    schedule_every_hours: int = Field(
+        default=4, ge=1, le=24, description="Hours between scheduled doctor runs."
+    )
+    log_file: ExpandedPath = Field(
+        default_factory=lambda: Path.home() / "Library" / "Logs" / "janitor" / "doctor.log",
+        description="Where the scheduled run writes its output.",
+    )
+
+
 class JanitorConfig(BaseSettings):
     """Top-level Janitor configuration.
 
@@ -487,6 +537,8 @@ class JanitorConfig(BaseSettings):
     logs: LogsConfig = Field(default_factory=LogsConfig)
     supabase: SupabaseConfig = Field(default_factory=SupabaseConfig)
     git: GitConfig = Field(default_factory=GitConfig)
+    notify: NotifyConfig = Field(default_factory=NotifyConfig)
+    doctor: DoctorConfig = Field(default_factory=DoctorConfig)
 
     #: TOML values seeded by :func:`load_config`. Class-level so the source
     #: callable below can read them without threading state through ``__init__``.

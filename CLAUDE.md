@@ -146,6 +146,36 @@ data_schemas    = ["public"]
 The config key is what every command takes (`jt supabase backup <key>`), so it
 can differ from the folder name — that is why `path` exists.
 
+## Alerts: `--notify` and sb-notify
+
+`jt doctor --notify` and `jt k3s maintain --notify` run `sb-notify send`
+(through `ShellRunner`, source `jt`). jt never talks to Slack: sb-notify's own
+config (`~/.config/sb-notify/config.toml`) picks the channel, drops repeats and
+holds overnight alerts. A failed send prints a line and **never** changes the
+exit code — the alert path must not break the job it reports on.
+
+- `jt doctor schedule install` runs `jt doctor --notify` every 4 h (launchd
+  `StartInterval`). One event per WARN/ERROR row; UNKNOWN and OK stay quiet. The
+  dedupe key includes the status, so warn → error is news and a standing warning
+  is not.
+- `jt k3s schedule install` now passes `--notify`: `info` on success, `error` on
+  any failure or crash. Re-run it after upgrading jt so the plist picks that up.
+- **Secrets:** launchd jobs never load `~/.zshenv`, so there is no 1Password
+  token in their environment. `[notify] secret_refs` maps an env var NAME to an
+  `op://` reference; jt resolves it with `op read` at send time (using
+  `op_token_file` when `OP_SERVICE_ACCOUNT_TOKEN` is unset) and passes it only in
+  sb-notify's environment. Never put a webhook in a plist or in `config.toml`.
+
+```toml
+[notify]
+host          = "mac-mini"                      # the hostname is often just "Mac"
+op_token_file = "~/.config/op/agent-token"
+secret_refs   = { SB_NOTIFY_SLACK_ALERTS_WEBHOOK = "op://agents/sb-slack/alerts-webhook" }
+```
+
+A job that never starts (machine off, launchd broken) cannot report itself;
+the doctor schedule catches a stale `k3s upkeep` only while the machine is up.
+
 ## `jt git` — branch and worktree hygiene
 
 Full rules and diagrams: [docs/git-hygiene.md](docs/git-hygiene.md).

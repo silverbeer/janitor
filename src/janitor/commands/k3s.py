@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import sys
+from datetime import UTC, datetime
 
 import typer
 from rich.table import Table
 
+from janitor.commands._notify import send_all
 from janitor.context import AppState
 from janitor.models.k3s import K3sImage, K3sMaintainResult
 from janitor.services.k3s import (
@@ -15,6 +17,7 @@ from janitor.services.k3s import (
     load_maintain_result,
     save_maintain_result,
 )
+from janitor.services.notify import maintain_event
 from janitor.services.schedule import LaunchAgent, build_plist
 from janitor.services.shell import which
 from janitor.utils.console import console, err_console
@@ -247,7 +250,14 @@ def _summary(result: K3sMaintainResult) -> str:
 
 
 @app.command()
-def maintain(ctx: typer.Context) -> None:
+def maintain(
+    ctx: typer.Context,
+    notify: bool = typer.Option(
+        False,
+        "--notify",
+        help="Report the result through sb-notify: info when it worked, error when not.",
+    ),
+) -> None:
     """Unattended upkeep: prune dangling images + build cache, then trim the VM.
 
     What the weekly schedule runs. Never removes `--stale` images. Each step
@@ -260,7 +270,14 @@ def maintain(ctx: typer.Context) -> None:
         console.print("[muted]Aborted.[/muted]")
         raise typer.Exit(code=0)
     with console.status("[info]Maintaining k3s node...", spinner="dots"):
-        result = _service(state).maintain()
+        try:
+            result = _service(state).maintain()
+        except Exception as exc:  # a crash must still be recorded and reported
+            result = K3sMaintainResult(
+                ran_at=datetime.now(UTC).isoformat(timespec="seconds"),
+                dry_run=state.dry_run,
+                failures=[f"maintain crashed: {type(exc).__name__}: {exc}"],
+            )
     save_maintain_result(result, state.config.k3s.state_file)
     verb = "Would free" if result.dry_run else "Freed"
     console.print(f"[ok]{verb}:[/] {_summary(result)}")
@@ -268,6 +285,9 @@ def maintain(ctx: typer.Context) -> None:
         console.print(f"[muted]{result.trim}[/muted]")
     for line in result.failures:
         err_console.print(f"[err]✗ {line}[/]")
+    if notify:
+        event = maintain_event(result, _summary(result), host=state.config.notify.host)
+        send_all(state, [event])
     if result.failures:
         raise typer.Exit(code=1)
 
@@ -298,7 +318,7 @@ def schedule_install(ctx: typer.Context) -> None:
     agent = LaunchAgent(state.runner, LAUNCHD_LABEL)
     plist = build_plist(
         label=LAUNCHD_LABEL,
-        program=[jt, "--yes", "k3s", "maintain"],
+        program=[jt, "--yes", "k3s", "maintain", "--notify"],
         weekday=cfg.schedule_weekday,
         hour=cfg.schedule_hour,
         minute=cfg.schedule_minute,

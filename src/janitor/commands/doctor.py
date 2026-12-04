@@ -1,26 +1,91 @@
-"""``jt doctor`` — system health summary."""
+"""``jt doctor`` — system health summary, optionally reported through sb-notify."""
 
 from __future__ import annotations
+
+import sys
 
 import typer
 from rich.panel import Panel
 from rich.table import Table
 
+from janitor.commands._notify import send_all
 from janitor.context import AppState
 from janitor.models.common import HealthStatus
+from janitor.models.notify import DoctorRow
 from janitor.services.disk import DiskService
 from janitor.services.git import last_run_age_days, load_result
 from janitor.services.k3s import K3sService, last_maintain_age_days, load_maintain_result
+from janitor.services.notify import doctor_events
+from janitor.services.schedule import LaunchAgent, build_plist
+from janitor.services.shell import which
 from janitor.services.system import SystemService
 from janitor.utils.console import console
 from janitor.utils.format import format_bytes
 
-__all__ = ["doctor"]
+__all__ = ["app"]
+
+app = typer.Typer(invoke_without_command=True, help="Run a full system health check.")
+schedule_app = typer.Typer(
+    no_args_is_help=True, help="Run `jt doctor --notify` every few hours via launchd."
+)
+app.add_typer(schedule_app, name="schedule")
+
+LAUNCHD_LABEL = "com.silverbeer.janitor.doctor"
+
+_SEVERITY = {
+    HealthStatus.UNKNOWN: 0,
+    HealthStatus.OK: 0,
+    HealthStatus.WARN: 1,
+    HealthStatus.ERROR: 2,
+}
 
 
-def doctor(ctx: typer.Context) -> None:
+def _worst(rows: list[DoctorRow]) -> HealthStatus:
+    """The verdict. UNKNOWN never raises it: an unscheduled laptop is not unhealthy."""
+    worst = HealthStatus.OK
+    for row in rows:
+        if _SEVERITY[row.status] > _SEVERITY[worst]:
+            worst = row.status
+    return worst
+
+
+@app.callback()
+def doctor(
+    ctx: typer.Context,
+    notify: bool = typer.Option(
+        False,
+        "--notify",
+        help="Send each row that needs attention through sb-notify (one event per row).",
+    ),
+) -> None:
     """Run a full system health check and print a Rich summary."""
+    if ctx.invoked_subcommand is not None:
+        return
     state: AppState = ctx.obj
+    rows = _collect(state)
+
+    table = Table(title="Janitor Doctor", title_style="heading", expand=True)
+    table.add_column("Component", style="bold")
+    table.add_column("Status", justify="center")
+    table.add_column("Version / Detail", style="muted")
+    for row in rows:
+        cell = row.label or f"{row.status.icon} {row.status.value}"
+        table.add_row(row.name, f"[{row.status.style}]{cell}[/]", row.detail)
+    console.print(table)
+
+    worst = _worst(rows)
+    summary = {
+        HealthStatus.OK: "[ok]All systems healthy.[/]",
+        HealthStatus.WARN: "[warn]Some components need attention.[/]",
+        HealthStatus.ERROR: "[err]Critical issues detected.[/]",
+    }[worst]
+    console.print(Panel(summary, border_style=worst.style, title="Summary"))
+    if notify:
+        send_all(state, doctor_events(rows, host=state.config.notify.host))
+
+
+def _collect(state: AppState) -> list[DoctorRow]:
+    """Every doctor row. The table, the verdict and `--notify` all read this list."""
     system = SystemService(runner=state.runner)
     disk = DiskService()
     disk_config = state.config.disk
@@ -29,22 +94,10 @@ def doctor(ctx: typer.Context) -> None:
         checks = system.all_checks()
         usage = disk.usage()
 
-    table = Table(title="Janitor Doctor", title_style="heading", expand=True)
-    table.add_column("Component", style="bold")
-    table.add_column("Status", justify="center")
-    table.add_column("Version / Detail", style="muted")
-
-    worst = HealthStatus.OK
-    for check in checks:
-        table.add_row(
-            check.name,
-            f"[{check.status.style}]{check.status.icon} {check.status.value}[/]",
-            check.version or check.detail or "",
-        )
-        if check.status is HealthStatus.ERROR:
-            worst = HealthStatus.ERROR
-        elif check.status is HealthStatus.WARN and worst is not HealthStatus.ERROR:
-            worst = HealthStatus.WARN
+    rows = [
+        DoctorRow(name=check.name, status=check.status, detail=check.version or check.detail or "")
+        for check in checks
+    ]
 
     # The row and the verdict read the same classification. They used not to:
     # the row went red at >=90% while the summary still said "All systems
@@ -53,15 +106,13 @@ def doctor(ctx: typer.Context) -> None:
         warn_percent=disk_config.warn_percent,
         error_percent=disk_config.error_percent,
     )
-    if disk_health is HealthStatus.ERROR:
-        worst = HealthStatus.ERROR
-    elif disk_health is HealthStatus.WARN and worst is not HealthStatus.ERROR:
-        worst = HealthStatus.WARN
-
-    table.add_row(
-        "Disk (/)",
-        f"[{disk_health.style}]{usage.percent_used}% used[/]",
-        f"{format_bytes(usage.free)} free of {format_bytes(usage.total)}",
+    rows.append(
+        DoctorRow(
+            name="Disk (/)",
+            status=disk_health,
+            label=f"{usage.percent_used}% used",
+            detail=f"{format_bytes(usage.free)} free of {format_bytes(usage.total)}",
+        )
     )
 
     # Git hygiene (SB-1580): read the last scheduled run, never scan here —
@@ -82,13 +133,7 @@ def doctor(ctx: typer.Context) -> None:
             f"{len(last.worktrees_removed)} worktree(s) removed; {len(last.review)} to review"
             + (f"; {len(last.failures)} failure(s)" if last.failures else "")
         )
-    if git_health is HealthStatus.WARN and worst is HealthStatus.OK:
-        worst = HealthStatus.WARN
-    table.add_row(
-        "Git hygiene",
-        f"[{git_health.style}]{git_health.icon} {git_health.value}[/]",
-        git_detail,
-    )
+    rows.append(DoctorRow(name="Git hygiene", status=git_health, detail=git_detail))
 
     # k3s build cache (SB-1631): BuildKit layers from local builds live outside
     # the CRI, so image pruning never sees them; 54 GB filled the disk unseen.
@@ -106,13 +151,7 @@ def doctor(ctx: typer.Context) -> None:
                 if cache_health is HealthStatus.WARN
                 else ""
             )
-        if cache_health is HealthStatus.WARN and worst is HealthStatus.OK:
-            worst = HealthStatus.WARN
-        table.add_row(
-            "k3s build cache",
-            f"[{cache_health.style}]{cache_health.icon} {cache_health.value}[/]",
-            cache_detail,
-        )
+        rows.append(DoctorRow(name="k3s build cache", status=cache_health, detail=cache_detail))
 
         # Weekly schedule (SB-1632): read the last recorded run, like git hygiene.
         k3s_cfg = state.config.k3s
@@ -129,30 +168,66 @@ def doctor(ctx: typer.Context) -> None:
                 if m_last.failures
                 else f"{format_bytes(m_last.build_cache_freed)} build cache freed"
             )
-        if m_health is HealthStatus.WARN and worst is HealthStatus.OK:
-            worst = HealthStatus.WARN
-        table.add_row(
-            "k3s upkeep",
-            f"[{m_health.style}]{m_health.icon} {m_health.value}[/]",
-            m_detail,
-        )
+        rows.append(DoctorRow(name="k3s upkeep", status=m_health, detail=m_detail))
 
     # k3s version drift (SB-1833): local sat on 1.32 while prod moved to 1.36.
     # Only with kubectl installed; unknown (unset / unreachable) never warns.
     version = k3s.version_check()
     if version is not None:
-        if version.status is HealthStatus.WARN and worst is HealthStatus.OK:
-            worst = HealthStatus.WARN
-        table.add_row(
-            "k3s version",
-            f"[{version.status.style}]{version.status.icon} {version.status.value}[/]",
-            version.detail,
-        )
+        rows.append(DoctorRow(name="k3s version", status=version.status, detail=version.detail))
+    return rows
 
-    console.print(table)
-    summary = {
-        HealthStatus.OK: "[ok]All systems healthy.[/]",
-        HealthStatus.WARN: "[warn]Some components need attention.[/]",
-        HealthStatus.ERROR: "[err]Critical issues detected.[/]",
-    }[worst]
-    console.print(Panel(summary, border_style=worst.style, title="Summary"))
+
+# ---------------------------------------------------------------- schedule
+
+
+def _when(state: AppState) -> str:
+    return f"every {state.config.doctor.schedule_every_hours}h"
+
+
+@schedule_app.command("install")
+def schedule_install(ctx: typer.Context) -> None:
+    """Install (or refresh) the `jt doctor --notify` LaunchAgent."""
+    state: AppState = ctx.obj
+    cfg = state.config.doctor
+    if sys.platform != "darwin":
+        console.print("[err]launchd scheduling is macOS-only.[/]")
+        raise typer.Exit(code=1)
+    jt = which("jt")
+    if jt is None:
+        console.print("[err]`jt` is not on PATH — install it with `uv tool install` first.[/]")
+        raise typer.Exit(code=1)
+    agent = LaunchAgent(state.runner, LAUNCHD_LABEL)
+    plist = build_plist(
+        label=LAUNCHD_LABEL,
+        program=[jt, "doctor", "--notify"],
+        every_seconds=cfg.schedule_every_hours * 3600,
+        log_file=cfg.log_file,
+    )
+    if not agent.install(plist, log_file=cfg.log_file):
+        console.print("[err]launchctl refused the job — see `launchctl print`.[/]")
+        raise typer.Exit(code=1)
+    console.print(
+        f"[ok]Scheduled {_when(state)}.[/] [muted]{agent.plist_path} → log {cfg.log_file}[/muted]"
+    )
+
+
+@schedule_app.command("status")
+def schedule_status(ctx: typer.Context) -> None:
+    """Show whether the job is loaded."""
+    state: AppState = ctx.obj
+    agent = LaunchAgent(state.runner, LAUNCHD_LABEL)
+    loaded = agent.loaded()
+    console.print(
+        f"LaunchAgent: {'[ok]loaded[/]' if loaded else '[warn]not loaded[/]'} "
+        f"[muted]({agent.plist_path})[/muted]"
+    )
+    console.print(f"Runs {_when(state)}; log {state.config.doctor.log_file}")
+
+
+@schedule_app.command("uninstall")
+def schedule_uninstall(ctx: typer.Context) -> None:
+    """Remove the LaunchAgent."""
+    state: AppState = ctx.obj
+    removed = LaunchAgent(state.runner, LAUNCHD_LABEL).uninstall()
+    console.print("[ok]Removed.[/]" if removed else "[muted]Nothing was installed.[/muted]")
