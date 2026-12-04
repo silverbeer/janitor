@@ -160,3 +160,26 @@ def test_doctor_upkeep_warns_when_stale_or_failed(
     save_maintain_result(K3sMaintainResult(ran_at=ran, failures=failures), _state())
     out = _doctor(monkeypatch)
     assert "need attention" in out
+
+
+def test_schedule_install_daily(
+    fake: FakeRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """SB-1990: busy weeks need a daily trim; the plist must carry no Weekday."""
+    import plistlib
+
+    monkeypatch.setattr("janitor.commands.k3s.which", lambda _: "/bin/jt")
+    monkeypatch.setattr("janitor.commands.k3s.sys.platform", "darwin")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    env = {
+        "JANITOR_K3S__LOG_FILE": str(tmp_path / "l.log"),
+        "JANITOR_K3S__SCHEDULE_DAILY": "true",
+        "COLUMNS": "200",
+    }
+    result = runner.invoke(app, ["k3s", "schedule", "install"], env=env)
+    assert result.exit_code == 0, result.output
+    assert "daily at 04:00" in result.stdout
+    plist = tmp_path / "Library" / "LaunchAgents" / "com.silverbeer.janitor.k3s-maintain.plist"
+    assert plistlib.loads(plist.read_bytes())["StartCalendarInterval"] == {"Hour": 4, "Minute": 0}
+    result = runner.invoke(app, ["k3s", "schedule", "status"], env=env)
+    assert "daily at 04:00" in result.stdout

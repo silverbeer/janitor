@@ -161,7 +161,7 @@ def _collect(state: AppState) -> list[DoctorRow]:
             m_health = HealthStatus.UNKNOWN
             m_detail = "no recorded run — `jt k3s schedule install`"
         else:
-            m_stale = m_age > k3s_cfg.stale_after_days
+            m_stale = m_age > k3s_cfg.stale_days
             m_health = HealthStatus.WARN if m_stale or m_last.failures else HealthStatus.OK
             m_detail = f"last run {m_age:.1f}d ago: " + (
                 f"{len(m_last.failures)} failure(s) — see {k3s_cfg.log_file}"

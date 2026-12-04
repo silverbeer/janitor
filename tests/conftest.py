@@ -89,6 +89,18 @@ def make_runner() -> Callable[..., FakeRunner]:
 
 
 @pytest.fixture(autouse=True)
+def _isolated_user_config(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Never let a test read the machine's real ~/.config/janitor/config.toml.
+
+    A real `[notify]` section once made CLI tests try `op read` (SB-1990).
+    Tests that need a config write their own under this XDG_CONFIG_HOME.
+    """
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("xdg-config")))
+
+
+@pytest.fixture(autouse=True)
 def _isolated_git_state(
     tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
