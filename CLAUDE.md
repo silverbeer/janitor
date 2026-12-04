@@ -170,7 +170,7 @@ exit code — the alert path must not break the job it reports on.
 [notify]
 host          = "mac-mini"                      # the hostname is often just "Mac"
 op_token_file = "~/.config/op/agent-token"
-secret_refs   = { SB_NOTIFY_SLACK_ALERTS_WEBHOOK = "op://agents/sb-slack/alerts-webhook" }
+secret_refs   = { SB_NOTIFY_SLACK_ALERTS_WEBHOOK = "op://agents/sb-notify/slack-alerts-webhook" }
 ```
 
 A job that never starts (machine off, launchd broken) cannot report itself;
