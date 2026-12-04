@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -647,3 +648,43 @@ def test_k3s_trim_without_vm(patched_runner: FakeRunner, monkeypatch: pytest.Mon
     monkeypatch.setattr("janitor.services.k3s.which", lambda _: None)
     result = runner.invoke(app, ["k3s", "trim"])
     assert result.exit_code == 1
+
+
+def test_disk_reclaim_lists_known_locations_with_hints(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SB-1992: Library/Caches and uv's cache, each with what to do, counted once."""
+    for rel, size in (("Library/Caches/Arc", 200_000), (".cache/uv", 100_000)):
+        (tmp_path / rel).mkdir(parents=True)
+        (tmp_path / rel / "blob").write_bytes(b"x" * size)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    env = {
+        "JANITOR_DISK__SCAN_PATHS": f'["{tmp_path}"]',
+        "JANITOR_DISK__MIN_SIZE_MB": "0",
+        "COLUMNS": "250",
+    }
+    result = runner.invoke(app, ["disk", "reclaim"], env=env)
+    assert result.exit_code == 0, result.output
+    assert "Library/Caches" in result.stdout and "What to do" in result.stdout
+    assert "uv cache prune" in result.stdout
+    # .cache (scan) contains .cache/uv (known): the total must not add both.
+    from janitor.services.disk import DiskService
+    from janitor.utils.format import format_bytes
+
+    sizer = DiskService()
+    once = sizer._dir_size(tmp_path / "Library" / "Caches") + sizer._dir_size(tmp_path / ".cache")
+    assert f"Total in flagged directories: {format_bytes(once)}" in result.stdout
+
+
+def test_disk_reclaim_explicit_path_skips_known_locations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "Library" / "Caches" / "x").mkdir(parents=True)
+    (tmp_path / "Library" / "Caches" / "x" / "b").write_bytes(b"x" * 5000)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    other = tmp_path / "proj"
+    other.mkdir()
+    result = runner.invoke(
+        app, ["disk", "reclaim", str(other)], env={"JANITOR_DISK__MIN_SIZE_MB": "0"}
+    )
+    assert "Library/Caches" not in result.stdout
