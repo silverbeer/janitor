@@ -58,3 +58,5 @@ class FileEntry(BaseModel):
     size: int
     is_dir: bool = False
     category: str | None = None
+    #: What to do about it, for known locations (SB-1992). jt never deletes these.
+    hint: str | None = None

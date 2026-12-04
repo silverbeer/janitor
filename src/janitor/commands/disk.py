@@ -8,7 +8,7 @@ import typer
 from rich.table import Table
 
 from janitor.context import AppState
-from janitor.services.disk import DiskService
+from janitor.services.disk import DiskService, without_nested
 from janitor.utils.console import console
 from janitor.utils.format import format_bytes
 
@@ -82,11 +82,16 @@ def reclaim(
     min_size = state.config.disk.min_size_mb * 1024 * 1024
     with console.status("[info]Hunting for reclaimable directories...", spinner="dots"):
         entries = service.largest_dirs(roots, top_n=100, min_size=min_size)
-    offenders = [e for e in entries if e.category]
+        # Known locations a top-level scan cannot see (SB-1992). Only with the
+        # default roots: an explicit path means "look here", not "look at ~".
+        known = [] if path else service.known_offenders(Path.home(), min_size=min_size)
+    seen = {e.path for e in known}
+    offenders = known + [e for e in entries if e.category and e.path not in seen]
+    offenders.sort(key=lambda e: e.size, reverse=True)
     if not offenders:
         console.print("[ok]No common offenders found above the size threshold.[/]")
         return
-    total = sum(e.size for e in offenders)
+    total = sum(e.size for e in without_nested(offenders))
     _render_entries("Reclaimable Offenders", offenders[:25])
     console.print(f"[accent]Total in flagged directories:[/] {format_bytes(total)}")
     console.print(
@@ -99,13 +104,15 @@ def _render_entries(title: str, entries: list) -> None:  # type: ignore[type-arg
     table.add_column("Size", justify="right", style="accent")
     table.add_column("Category", style="warn")
     table.add_column("Path")
+    hints = any(getattr(e, "hint", None) for e in entries)
+    if hints:
+        table.add_column("What to do", style="muted")
     if not entries:
         console.print(f"[muted]No entries found for {title.lower()}.[/muted]")
         return
     for entry in entries:
-        table.add_row(
-            format_bytes(entry.size),
-            entry.category or "",
-            str(entry.path),
-        )
+        row = [format_bytes(entry.size), entry.category or "", str(entry.path)]
+        if hints:
+            row.append(entry.hint or "")
+        table.add_row(*row)
     console.print(table)

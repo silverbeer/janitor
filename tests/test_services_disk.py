@@ -141,3 +141,44 @@ def test_largest_dirs_skips_symlinked_child(tmp_path: Path) -> None:
     root.mkdir()
     (root / "link").symlink_to(target)
     assert DiskService().largest_dirs([root]) == []
+
+
+# ---------------------------------------------------------------- SB-1992
+
+
+def _fill(path: Path, size: int) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "blob").write_bytes(b"x" * size)
+
+
+def test_known_offenders_finds_paths_a_top_level_scan_misses(tmp_path: Path) -> None:
+    """~/Library has no category, so Library/Caches never showed in reclaim."""
+    from janitor.services.disk import KNOWN_OFFENDERS
+
+    _fill(tmp_path / "Library" / "Caches" / "Arc", 64 * 1024)
+    _fill(tmp_path / ".cache" / "uv", 64 * 1024)
+    service = DiskService()
+    assert categorize(tmp_path / "Library") is None
+    found = {e.path.relative_to(tmp_path).as_posix(): e for e in service.known_offenders(tmp_path)}
+    assert set(found) == {"Library/Caches", ".cache/uv"}
+    assert found[".cache/uv"].hint == KNOWN_OFFENDERS[".cache/uv"][1]
+    assert found["Library/Caches"].size >= 64 * 1024
+
+
+def test_known_offenders_skips_missing_small_and_symlinked(tmp_path: Path) -> None:
+    _fill(tmp_path / ".npm", 1024)
+    (tmp_path / "Library").mkdir()
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "Library" / "Caches").symlink_to(tmp_path / "elsewhere")
+    assert DiskService().known_offenders(tmp_path, min_size=1024 * 1024) == []
+    assert DiskService().known_offenders(tmp_path) != []  # .npm, below no threshold
+
+
+def test_without_nested_counts_bytes_once(tmp_path: Path) -> None:
+    from janitor.models.disk import FileEntry
+    from janitor.services.disk import without_nested
+
+    cache = FileEntry(path=tmp_path / ".cache", size=14)
+    uv = FileEntry(path=tmp_path / ".cache" / "uv", size=12)
+    npm = FileEntry(path=tmp_path / ".npm", size=9)
+    assert without_nested([uv, cache, npm]) == [cache, npm]

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from janitor.models.disk import DiskUsage, FileEntry
 
-__all__ = ["DiskService", "categorize"]
+__all__ = ["KNOWN_OFFENDERS", "DiskService", "categorize", "without_nested"]
 
 #: ``st_blocks`` is always in 512-byte units, whatever the filesystem block size.
 _BLOCK_SIZE = 512
@@ -36,6 +36,28 @@ _CATEGORY_DIRS: dict[str, str] = {
     ".docker": "docker",
     "Logs": "logs",
 }
+
+
+#: Known space sinks a scan of the home folder's immediate children cannot see
+#: (SB-1992): ``~/Library`` as a whole has no category, so ``Library/Caches``
+#: never showed. Path under home -> (category, what to do). Report only.
+KNOWN_OFFENDERS: dict[str, tuple[str, str]] = {
+    "Library/Caches": (
+        "cache",
+        "app caches and updater staging; clear an app's folder while the app is quit",
+    ),
+    ".cache/uv": ("uv-cache", "`uv cache prune` — waits while any `uv run` holds the lock"),
+    ".npm": ("cache", "`npm cache clean --force`"),
+    "Library/Developer/CoreSimulator": ("xcode", "`xcrun simctl delete unavailable`"),
+    "Library/Developer/Xcode/DerivedData": ("xcode", "Xcode build output; safe to delete"),
+    ".local/share/claude/versions": ("tool-versions", "managed by Claude Code — report only"),
+}
+
+
+def without_nested(entries: list[FileEntry]) -> list[FileEntry]:
+    """Drop entries inside another listed entry, so a total counts bytes once."""
+    paths = [e.path for e in entries]
+    return [e for e in entries if not any(p != e.path and e.path.is_relative_to(p) for p in paths)]
 
 
 def categorize(path: Path) -> str | None:
@@ -81,6 +103,20 @@ class DiskService:
                 )
         entries.sort(key=lambda e: e.size, reverse=True)
         return entries[:top_n]
+
+    def known_offenders(self, home: Path, *, min_size: int = 0) -> list[FileEntry]:
+        """Size each :data:`KNOWN_OFFENDERS` location that exists under ``home``."""
+        entries: list[FileEntry] = []
+        for relative, (category, hint) in KNOWN_OFFENDERS.items():
+            path = home / relative
+            if path.is_symlink() or not path.is_dir():
+                continue
+            size = self._dir_size(path)
+            if size >= min_size:
+                entries.append(
+                    FileEntry(path=path, size=size, is_dir=True, category=category, hint=hint)
+                )
+        return entries
 
     def largest_dirs(
         self,
