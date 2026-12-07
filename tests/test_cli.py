@@ -323,3 +323,51 @@ def test_doctor_no_k3s_version_row_without_kubectl(
 ) -> None:
     monkeypatch.setattr("janitor.services.k3s.which", lambda _: None)
     assert "k3s version" not in _doctor_with_disk(monkeypatch, 10)
+
+
+# --- doctor: Rust build output (SB-2064) -------------------------------------
+
+
+def _doctor_with_cargo(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, sizes: dict[str, int], warn_gb: str
+) -> str:  # type: ignore[no-untyped-def]
+    from pathlib import Path
+
+    from janitor.models.disk import FileEntry
+
+    monkeypatch.setattr("janitor.services.system.which", lambda _: None)
+    monkeypatch.setenv("JANITOR_DISK__CARGO_WARN_GB", warn_gb)
+    entries = [
+        FileEntry(path=Path(f"/r/{name}/target"), size=size, is_dir=True)
+        for name, size in sorted(sizes.items(), key=lambda kv: -kv[1])
+    ]
+    monkeypatch.setattr(
+        "janitor.services.disk.DiskService.cargo_targets",
+        lambda self, roots, min_size=0: entries,
+    )
+    result = runner.invoke(app, ["doctor"], env={"COLUMNS": "250"})
+    assert result.exit_code == 0, result.output
+    return result.stdout
+
+
+def test_doctor_warns_on_huge_rust_target(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    out = _doctor_with_cargo(
+        monkeypatch, tmp_path, {"mt-dt": 46 * 1024**3, "x": 20 * 1024**3, "y": 10}, "10"
+    )
+    assert "Rust build output" in out
+    assert "mt-dt/target" in out and "+1 more" in out and "jt disk cargo-clean" in out
+
+
+def test_doctor_small_rust_targets_are_ok(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    out = _doctor_with_cargo(monkeypatch, tmp_path, {"a": 1024, "b": 2048}, "10")
+    assert "2 target/ dir(s)" in out
+
+
+def test_doctor_no_rust_row_without_targets(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    out = _doctor_with_cargo(monkeypatch, tmp_path, {}, "10")
+    assert "Rust build output" not in out
+
+
+def test_doctor_rust_row_disabled_by_zero(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    out = _doctor_with_cargo(monkeypatch, tmp_path, {"mt-dt": 46 * 1024**3}, "0")
+    assert "Rust build output" not in out

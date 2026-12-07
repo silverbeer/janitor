@@ -107,6 +107,13 @@ three matter on macOS, and all three were wrong before SB-1371:
 
 Cross-check a surprising number with `du -sxh <path>` before acting on it.
 
+**Rust `target/` dirs (SB-2064).** Cargo never garbage-collects `target/`;
+each toolchain or GPUI bump leaves the old build behind (mt-dt hit 46 GB).
+`reclaim` and `jt doctor` check `disk.cargo_roots` (default `~/gitrepos`) and
+their immediate children — only a `target` beside a `Cargo.toml` counts.
+`jt disk cargo-clean` runs `cargo clean --manifest-path` per repo over
+`cargo_clean_min_gb`; doctor warns above `cargo_warn_gb` (0 disables).
+
 ## Supabase: prod → local
 
 The full guide is [docs/supabase-guide.md](docs/supabase-guide.md). The short

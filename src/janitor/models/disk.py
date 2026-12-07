@@ -8,7 +8,13 @@ from pydantic import BaseModel
 
 from janitor.models.common import HealthStatus
 
-__all__ = ["DEFAULT_DISK_ERROR_PERCENT", "DEFAULT_DISK_WARN_PERCENT", "DiskUsage", "FileEntry"]
+__all__ = [
+    "DEFAULT_DISK_ERROR_PERCENT",
+    "DEFAULT_DISK_WARN_PERCENT",
+    "CargoCleanResult",
+    "DiskUsage",
+    "FileEntry",
+]
 
 # Defaults for classifying filesystem pressure. A machine with different
 # headroom can override them via DiskConfig.
@@ -60,3 +66,25 @@ class FileEntry(BaseModel):
     category: str | None = None
     #: What to do about it, for known locations (SB-1992). jt never deletes these.
     hint: str | None = None
+
+
+class CargoCleanResult(BaseModel):
+    """Outcome of ``cargo clean`` for one Rust ``target/`` dir (SB-2064)."""
+
+    path: Path
+    size_before: int
+    size_after: int = 0
+    dry_run: bool = False
+    error: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        """Whether cargo succeeded."""
+        return self.error is None
+
+    @property
+    def freed(self) -> int:
+        """Bytes released — what *would* be released on a dry run; 0 on failure."""
+        if not self.ok:
+            return 0
+        return max(self.size_before - self.size_after, 0)

@@ -9,8 +9,10 @@ from rich.table import Table
 
 from janitor.context import AppState
 from janitor.services.disk import DiskService, without_nested
+from janitor.services.shell import which
 from janitor.utils.console import console
 from janitor.utils.format import format_bytes
+from janitor.utils.prompt import confirm
 
 app = typer.Typer(no_args_is_help=True, help="Disk usage analysis and reclamation.")
 
@@ -85,6 +87,10 @@ def reclaim(
         # Known locations a top-level scan cannot see (SB-1992). Only with the
         # default roots: an explicit path means "look here", not "look at ~".
         known = [] if path else service.known_offenders(Path.home(), min_size=min_size)
+        # Rust target/ dirs sit one level below the repo roots, out of reach of
+        # a scan of ~'s children (SB-2064). An explicit path is checked itself.
+        cargo_roots = list(path) if path else state.config.disk.cargo_roots
+        known += service.cargo_targets(cargo_roots, min_size=min_size)
     seen = {e.path for e in known}
     offenders = known + [e for e in entries if e.category and e.path not in seen]
     offenders.sort(key=lambda e: e.size, reverse=True)
@@ -97,6 +103,53 @@ def reclaim(
     console.print(
         "[muted]Review carefully before deleting — Janitor will not auto-remove these.[/muted]"
     )
+
+
+@app.command("cargo-clean")
+def cargo_clean(
+    ctx: typer.Context,
+    path: list[Path] = typer.Argument(
+        None, help="Repo, or folder of repos, to check (defaults to disk.cargo_roots)."
+    ),
+    min_gb: float | None = typer.Option(
+        None, "--min-gb", help="Skip target/ dirs smaller than this (default from config)."
+    ),
+) -> None:
+    """Run `cargo clean` in every Rust repo whose target/ is over the threshold."""
+    state: AppState = ctx.obj
+    roots = list(path) if path else state.config.disk.cargo_roots
+    threshold = state.config.disk.cargo_clean_min_gb if min_gb is None else min_gb
+    service = DiskService(runner=state.runner)
+    with console.status("[info]Measuring Rust target/ dirs...", spinner="dots"):
+        targets = service.cargo_targets(roots, min_size=int(threshold * 1024**3))
+    if not targets:
+        console.print(f"[ok]No Rust target/ dir over {threshold:g} GB.[/]")
+        return
+    _render_entries("Rust build output", targets)
+    total = sum(t.size for t in targets)
+    if which("cargo") is None:
+        console.print("[err]`cargo` is not on PATH — nothing cleaned.[/]")
+        raise typer.Exit(code=1)
+    question = f"Run `cargo clean` in {len(targets)} repo(s), freeing {format_bytes(total)}?"
+    if not state.dry_run and not confirm(question, assume_yes=state.assume_yes):
+        console.print("[muted]Aborted.[/muted]")
+        raise typer.Exit(code=1)
+    failed = 0
+    freed = 0
+    for target in targets:
+        result = service.cargo_clean(target)
+        repo = target.path.parent.name
+        if not result.ok:
+            failed += 1
+            console.print(f"[err]✗ {repo}:[/] {result.error}")
+            continue
+        freed += result.freed
+        verb = "would free" if result.dry_run else "freed"
+        console.print(f"[ok]✓ {repo}[/] {verb} {format_bytes(result.freed)}")
+    verb = "Would free" if state.dry_run else "Freed"
+    console.print(f"[accent]{verb}:[/] {format_bytes(freed)}")
+    if failed:
+        raise typer.Exit(code=1)
 
 
 def _render_entries(title: str, entries: list) -> None:  # type: ignore[type-arg]

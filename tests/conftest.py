@@ -109,3 +109,12 @@ def _isolated_git_state(
     monkeypatch.setenv("JANITOR_GIT__STATE_FILE", str(state))
     k3s_state = tmp_path_factory.mktemp("k3s-state") / "k3s-maintain.json"
     monkeypatch.setenv("JANITOR_K3S__STATE_FILE", str(k3s_state))
+
+
+@pytest.fixture(autouse=True)
+def _isolated_cargo_roots(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Never let `jt doctor` or `reclaim` size the machine's real ~/gitrepos (SB-2064)."""
+    empty = tmp_path_factory.mktemp("cargo-roots")
+    monkeypatch.setenv("JANITOR_DISK__CARGO_ROOTS", f'["{empty}"]')

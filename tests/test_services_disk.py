@@ -182,3 +182,106 @@ def test_without_nested_counts_bytes_once(tmp_path: Path) -> None:
     uv = FileEntry(path=tmp_path / ".cache" / "uv", size=12)
     npm = FileEntry(path=tmp_path / ".npm", size=9)
     assert without_nested([uv, cache, npm]) == [cache, npm]
+
+
+# --- Rust target/ dirs (SB-2064) ---------------------------------------------
+
+
+def _rust_repo(parent: Path, name: str, size: int = 8192) -> Path:
+    repo = parent / name
+    (repo / "target" / "debug").mkdir(parents=True)
+    (repo / "Cargo.toml").write_text('[package]\nname = "x"\n')
+    (repo / "target" / "debug" / "blob").write_bytes(b"x" * size)
+    return repo
+
+
+def test_cargo_targets_finds_repo_one_level_down(tmp_path: Path) -> None:
+    _rust_repo(tmp_path, "small", 4096)
+    _rust_repo(tmp_path, "big", 64 * 1024)
+    found = DiskService().cargo_targets([tmp_path])
+    assert [e.path.parent.name for e in found] == ["big", "small"]
+    assert found[0].category == "cargo-target"
+    assert found[0].hint and "cargo-clean" in found[0].hint
+    assert found[0].size >= 64 * 1024
+
+
+def test_cargo_targets_checks_the_root_itself(tmp_path: Path) -> None:
+    repo = _rust_repo(tmp_path, "solo")
+    found = DiskService().cargo_targets([repo])
+    assert [e.path for e in found] == [repo / "target"]
+
+
+def test_cargo_targets_ignores_target_without_cargo_toml(tmp_path: Path) -> None:
+    """A folder merely named `target` may be data, not build output."""
+    (tmp_path / "data" / "target").mkdir(parents=True)
+    (tmp_path / "data" / "target" / "f").write_bytes(b"x" * 4096)
+    assert DiskService().cargo_targets([tmp_path]) == []
+
+
+def test_cargo_targets_skips_symlinked_target(tmp_path: Path) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    repo = tmp_path / "repos" / "linked"
+    repo.mkdir(parents=True)
+    (repo / "Cargo.toml").write_text("")
+    (repo / "target").symlink_to(elsewhere)
+    assert DiskService().cargo_targets([tmp_path / "repos"]) == []
+
+
+def test_cargo_targets_min_size_and_missing_root(tmp_path: Path) -> None:
+    _rust_repo(tmp_path, "tiny", 10)
+    assert DiskService().cargo_targets([tmp_path], min_size=1024**3) == []
+    assert DiskService().cargo_targets([tmp_path / "nope"]) == []
+
+
+def test_cargo_targets_counts_a_root_listed_twice_once(tmp_path: Path) -> None:
+    _rust_repo(tmp_path, "r")
+    assert len(DiskService().cargo_targets([tmp_path, tmp_path])) == 1
+
+
+def test_cargo_clean_runs_through_runner_and_measures(tmp_path: Path) -> None:
+    from tests.conftest import FakeRunner
+
+    repo = _rust_repo(tmp_path, "r", 64 * 1024)
+    fake = FakeRunner()
+    service = DiskService(runner=fake)
+    (target,) = service.cargo_targets([tmp_path])
+    # The fake deletes nothing, so pretend cargo did.
+    import shutil
+
+    shutil.rmtree(repo / "target")
+    result = service.cargo_clean(target)
+    assert fake.calls == [["cargo", "clean", "--manifest-path", str(repo / "Cargo.toml")]]
+    assert result.ok and not result.dry_run
+    assert result.freed == target.size
+
+
+def test_cargo_clean_dry_run_deletes_nothing(tmp_path: Path) -> None:
+    from tests.conftest import FakeRunner
+
+    repo = _rust_repo(tmp_path, "r")
+    service = DiskService(runner=FakeRunner(dry_run=True))
+    (target,) = service.cargo_targets([tmp_path])
+    result = service.cargo_clean(target)
+    assert result.dry_run and result.freed == target.size
+    assert (repo / "target").is_dir()
+
+
+def test_cargo_clean_failure_frees_nothing(tmp_path: Path) -> None:
+    from tests.conftest import FakeRunner
+
+    _rust_repo(tmp_path, "r")
+    fake = FakeRunner()
+    fake.stub(["cargo", "clean"], stderr="error: could not find Cargo.toml", returncode=101)
+    service = DiskService(runner=fake)
+    (target,) = service.cargo_targets([tmp_path])
+    result = service.cargo_clean(target)
+    assert not result.ok and result.freed == 0
+    assert "could not find" in (result.error or "")
+
+
+def test_cargo_clean_needs_a_runner(tmp_path: Path) -> None:
+    _rust_repo(tmp_path, "r")
+    (target,) = DiskService().cargo_targets([tmp_path])
+    with pytest.raises(RuntimeError):
+        DiskService().cargo_clean(target)
