@@ -7,9 +7,10 @@ import shutil
 from collections.abc import Iterator
 from pathlib import Path
 
-from janitor.models.disk import DiskUsage, FileEntry
+from janitor.models.disk import CargoCleanResult, DiskUsage, FileEntry
+from janitor.services.shell import ShellRunner
 
-__all__ = ["KNOWN_OFFENDERS", "DiskService", "categorize", "without_nested"]
+__all__ = ["CARGO_HINT", "KNOWN_OFFENDERS", "DiskService", "categorize", "without_nested"]
 
 #: ``st_blocks`` is always in 512-byte units, whatever the filesystem block size.
 _BLOCK_SIZE = 512
@@ -54,6 +55,10 @@ KNOWN_OFFENDERS: dict[str, tuple[str, str]] = {
 }
 
 
+#: Shown beside every Rust ``target/`` jt finds (SB-2064).
+CARGO_HINT = "Rust build output; `jt disk cargo-clean` runs `cargo clean`"
+
+
 def without_nested(entries: list[FileEntry]) -> list[FileEntry]:
     """Drop entries inside another listed entry, so a total counts bytes once."""
     paths = [e.path for e in entries]
@@ -75,6 +80,10 @@ def categorize(path: Path) -> str | None:
 
 class DiskService:
     """Inspect disk usage and scan for large files and directories."""
+
+    def __init__(self, runner: ShellRunner | None = None) -> None:
+        #: Only :meth:`cargo_clean` shells out; every other method is read-only.
+        self.runner = runner
 
     def usage(self, path: Path | None = None) -> DiskUsage:
         """Return filesystem usage for ``path`` (defaults to root)."""
@@ -149,6 +158,71 @@ class DiskService:
                 )
         entries.sort(key=lambda e: e.size, reverse=True)
         return entries[:top_n]
+
+    def cargo_targets(self, roots: list[Path], *, min_size: int = 0) -> list[FileEntry]:
+        """Rust ``target/`` dirs in each root and its immediate children (SB-2064).
+
+        Cargo never garbage-collects ``target/``: every toolchain or dependency
+        bump leaves the previous build behind, and a GPUI app reached 46 GB.
+        A repo lives one level below ``~/gitrepos``, so a scan of ``~``'s
+        immediate children never saw it. Only a ``target`` beside a
+        ``Cargo.toml`` counts: a folder merely called ``target`` may be data.
+        """
+        entries: list[FileEntry] = []
+        seen: set[Path] = set()
+        for root in roots:
+            if not root.is_dir():
+                continue
+            root_dev = self._device(root)
+            for project in [root, *self._safe_iterdir(root)]:
+                target = project / "target"
+                if target in seen or not (project / "Cargo.toml").is_file():
+                    continue
+                if target.is_symlink() or not target.is_dir():
+                    continue
+                if self._device(target) != root_dev:
+                    continue
+                seen.add(target)
+                size = self._dir_size(target)
+                if size >= min_size:
+                    entries.append(
+                        FileEntry(
+                            path=target,
+                            size=size,
+                            is_dir=True,
+                            category="cargo-target",
+                            hint=CARGO_HINT,
+                        )
+                    )
+        entries.sort(key=lambda e: e.size, reverse=True)
+        return entries
+
+    def cargo_clean(self, target: FileEntry) -> CargoCleanResult:
+        """Run ``cargo clean`` for the project that owns ``target``.
+
+        ``--manifest-path`` rather than a working directory: the runner has no
+        ``cwd``, and the manifest names the project unambiguously. Mutating, so
+        ``--dry-run`` reports what would be freed and deletes nothing.
+        """
+        if self.runner is None:
+            msg = "cargo_clean needs a ShellRunner"
+            raise RuntimeError(msg)
+        manifest = target.path.parent / "Cargo.toml"
+        result = self.runner.run(
+            ["cargo", "clean", "--manifest-path", str(manifest)],
+            mutating=True,
+            timeout=600.0,
+        )
+        if not result.ok:
+            return CargoCleanResult(
+                path=target.path,
+                size_before=target.size,
+                error=(result.stderr or result.stdout).strip() or f"exit {result.returncode}",
+            )
+        if self.runner.dry_run:
+            return CargoCleanResult(path=target.path, size_before=target.size, dry_run=True)
+        after = self._dir_size(target.path) if target.path.is_dir() else 0
+        return CargoCleanResult(path=target.path, size_before=target.size, size_after=after)
 
     @staticmethod
     def _safe_iterdir(path: Path) -> list[Path]:

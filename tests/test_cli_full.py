@@ -688,3 +688,113 @@ def test_disk_reclaim_explicit_path_skips_known_locations(
         app, ["disk", "reclaim", str(other)], env={"JANITOR_DISK__MIN_SIZE_MB": "0"}
     )
     assert "Library/Caches" not in result.stdout
+
+
+# --- Rust target/ dirs (SB-2064) ---------------------------------------------
+
+
+def _rust_repo(parent: Path, name: str, size: int = 8192) -> Path:
+    repo = parent / name
+    (repo / "target" / "debug").mkdir(parents=True)
+    (repo / "Cargo.toml").write_text("")
+    (repo / "target" / "debug" / "blob").write_bytes(b"x" * size)
+    return repo
+
+
+def _cargo_env(root: Path, **extra: str) -> dict[str, str]:
+    return {
+        "JANITOR_DISK__CARGO_ROOTS": f'["{root}"]',
+        "JANITOR_DISK__MIN_SIZE_MB": "0",
+        "JANITOR_DISK__CARGO_CLEAN_MIN_GB": "0",
+        "COLUMNS": "250",
+        **extra,
+    }
+
+
+@pytest.fixture
+def cargo_on_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("janitor.commands.disk.which", lambda _: "/usr/bin/cargo")
+
+
+def test_disk_reclaim_finds_rust_target_below_repo_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SB-2064: a 46 GB ~/gitrepos/mt-dt/target was invisible to reclaim."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    repos = tmp_path / "gitrepos"
+    _rust_repo(repos, "mt-dt", 64 * 1024)
+    env = _cargo_env(repos, JANITOR_DISK__SCAN_PATHS=f'["{home}"]')
+    result = runner.invoke(app, ["disk", "reclaim"], env=env)
+    assert result.exit_code == 0, result.output
+    assert "cargo-target" in result.stdout
+    assert "cargo-clean" in result.stdout
+
+
+def test_disk_reclaim_explicit_repo_path_is_checked(tmp_path: Path) -> None:
+    repo = _rust_repo(tmp_path, "solo")
+    result = runner.invoke(app, ["disk", "reclaim", str(repo)], env=_cargo_env(tmp_path))
+    assert result.exit_code == 0, result.output
+    assert "cargo-target" in result.stdout
+
+
+def test_cargo_clean_runs_cargo_per_repo(
+    tmp_path: Path, patched_runner: FakeRunner, cargo_on_path: None
+) -> None:
+    a = _rust_repo(tmp_path, "a")
+    b = _rust_repo(tmp_path, "b")
+    result = runner.invoke(app, ["--yes", "disk", "cargo-clean"], env=_cargo_env(tmp_path))
+    assert result.exit_code == 0, result.output
+    manifests = sorted(c[-1] for c in patched_runner.calls if c[:2] == ["cargo", "clean"])
+    assert manifests == [str(a / "Cargo.toml"), str(b / "Cargo.toml")]
+    assert "Freed:" in result.stdout
+
+
+def test_cargo_clean_dry_run_runs_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cargo_on_path: None
+) -> None:
+    fake = FakeRunner(dry_run=True)
+    monkeypatch.setattr("janitor.main.ShellRunner", lambda **_: fake)
+    repo = _rust_repo(tmp_path, "a")
+    result = runner.invoke(app, ["--dry-run", "disk", "cargo-clean"], env=_cargo_env(tmp_path))
+    assert result.exit_code == 0, result.output
+    assert "Would free" in result.stdout
+    assert (repo / "target" / "debug" / "blob").exists()
+
+
+def test_cargo_clean_declined_prompt_runs_nothing(
+    tmp_path: Path, patched_runner: FakeRunner, cargo_on_path: None
+) -> None:
+    _rust_repo(tmp_path, "a")
+    result = runner.invoke(app, ["disk", "cargo-clean"], input="n\n", env=_cargo_env(tmp_path))
+    assert result.exit_code == 1
+    assert not [c for c in patched_runner.calls if c[:2] == ["cargo", "clean"]]
+
+
+def test_cargo_clean_below_threshold_is_a_no_op(tmp_path: Path, patched_runner: FakeRunner) -> None:
+    _rust_repo(tmp_path, "a")
+    result = runner.invoke(app, ["disk", "cargo-clean", "--min-gb", "5"], env=_cargo_env(tmp_path))
+    assert result.exit_code == 0
+    assert "No Rust target/ dir over 5 GB" in result.stdout
+    assert patched_runner.calls == []
+
+
+def test_cargo_clean_without_cargo_fails(
+    tmp_path: Path, patched_runner: FakeRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("janitor.commands.disk.which", lambda _: None)
+    _rust_repo(tmp_path, "a")
+    result = runner.invoke(app, ["--yes", "disk", "cargo-clean"], env=_cargo_env(tmp_path))
+    assert result.exit_code == 1
+    assert "not on PATH" in result.stdout
+
+
+def test_cargo_clean_failure_exits_nonzero(
+    tmp_path: Path, patched_runner: FakeRunner, cargo_on_path: None
+) -> None:
+    _rust_repo(tmp_path, "a")
+    patched_runner.stub(["cargo", "clean"], stderr="boom", returncode=101)
+    result = runner.invoke(app, ["--yes", "disk", "cargo-clean"], env=_cargo_env(tmp_path))
+    assert result.exit_code == 1
+    assert "boom" in result.stdout

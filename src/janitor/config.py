@@ -197,6 +197,23 @@ class DiskConfig(BaseModel):
         le=100,
         description="Filesystem usage at which jt doctor reports a critical issue.",
     )
+    cargo_roots: list[ExpandedPath] = Field(
+        default_factory=lambda: [Path.home() / "gitrepos"],
+        description=(
+            "Directories whose immediate children are checked for a Rust `target/` "
+            "beside a Cargo.toml (SB-2064)."
+        ),
+    )
+    cargo_clean_min_gb: float = Field(
+        default=1.0,
+        ge=0,
+        description="`jt disk cargo-clean` skips `target/` dirs smaller than this.",
+    )
+    cargo_warn_gb: float = Field(
+        default=10.0,
+        ge=0,
+        description="jt doctor warns when one `target/` exceeds this. 0 disables the row.",
+    )
 
 
 class LogsConfig(BaseModel):

@@ -115,6 +115,31 @@ def _collect(state: AppState) -> list[DoctorRow]:
         )
     )
 
+    # Rust build output (SB-2064): cargo never shrinks target/, and one repo's
+    # reached 46 GB unseen. No row on a machine with no Rust repos.
+    if disk_config.cargo_warn_gb > 0:
+        targets = disk.cargo_targets(disk_config.cargo_roots)
+        if targets:
+            limit = int(disk_config.cargo_warn_gb * 1024**3)
+            over = [t for t in targets if t.size > limit]
+            total = sum(t.size for t in targets)
+            if over:
+                biggest = over[0]
+                cargo_detail = (
+                    f"{biggest.path.parent.name}/target is {format_bytes(biggest.size)}"
+                    + (f" (+{len(over) - 1} more over limit)" if len(over) > 1 else "")
+                    + " — `jt disk cargo-clean`"
+                )
+            else:
+                cargo_detail = f"{len(targets)} target/ dir(s), {format_bytes(total)} in all"
+            rows.append(
+                DoctorRow(
+                    name="Rust build output",
+                    status=HealthStatus.WARN if over else HealthStatus.OK,
+                    detail=cargo_detail,
+                )
+            )
+
     # Git hygiene (SB-1580): read the last scheduled run, never scan here —
     # doctor stays fast and offline.
     git_cfg = state.config.git
