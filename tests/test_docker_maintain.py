@@ -55,7 +55,10 @@ def test_maintain_removes_stale_then_safe_prune(docker: FakeRunner) -> None:
     result = _service(docker).maintain()
     assert result.stale_found == 2 and result.stale_removed == 2
     assert ["docker", "rmi", "w:old1"] in docker.calls
-    assert result.pruned == ["docker system prune --force", "docker builder prune --force"]
+    assert result.pruned == [
+        "docker system prune --force",
+        "docker builder prune --all --force --filter until=168h",
+    ]
     assert result.freed == 3 * 1024**3
     assert result.failures == []
 
@@ -64,7 +67,21 @@ def test_maintain_never_touches_volumes_or_tagged_images(docker: FakeRunner) -> 
     """An unused volume can be another project's local database."""
     _service(docker).maintain()
     flat = [arg for call in docker.calls for arg in call]
-    assert "--volumes" not in flat and "--all" not in flat
+    assert "--volumes" not in flat
+    # --all is only safe on the builder prune: on system prune it drops tagged images.
+    system = [call for call in docker.calls if call[:3] == ["docker", "system", "prune"]]
+    assert system and all("--all" not in call for call in system)
+
+
+def test_maintain_prunes_build_cache_by_age(docker: FakeRunner) -> None:
+    """SB-2279: referenced-but-stale cache goes, not only dangling cache."""
+    result = _service(docker).maintain(build_cache_max_age_hours=48)
+    assert result.pruned[-1] == "docker builder prune --all --force --filter until=48h"
+
+
+def test_maintain_zero_age_keeps_dangling_only(docker: FakeRunner) -> None:
+    result = _service(docker).maintain(build_cache_max_age_hours=0)
+    assert result.pruned[-1] == "docker builder prune --force"
 
 
 def test_maintain_without_build_cache(docker: FakeRunner) -> None:
@@ -75,7 +92,9 @@ def test_maintain_without_build_cache(docker: FakeRunner) -> None:
 def test_maintain_collects_prune_failures(docker: FakeRunner) -> None:
     docker.stub(["docker", "builder", "prune"], returncode=1, stderr="x\nbuildkit busy")
     result = _service(docker).maintain()
-    assert result.failures == ["docker builder prune --force: buildkit busy"]
+    assert result.failures == [
+        "docker builder prune --all --force --filter until=168h: buildkit busy"
+    ]
     assert "docker system prune --force" in result.pruned
 
 
