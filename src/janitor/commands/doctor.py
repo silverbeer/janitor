@@ -13,6 +13,7 @@ from janitor.context import AppState
 from janitor.models.common import HealthStatus
 from janitor.models.notify import DoctorRow
 from janitor.services.disk import DiskService
+from janitor.services.docker import DockerService
 from janitor.services.git import last_run_age_days, load_result
 from janitor.services.k3s import K3sService, last_maintain_age_days, load_maintain_result
 from janitor.services.notify import doctor_events
@@ -159,6 +160,23 @@ def _collect(state: AppState) -> list[DoctorRow]:
             + (f"; {len(last.failures)} failure(s)" if last.failures else "")
         )
     rows.append(DoctorRow(name="Git hygiene", status=git_health, detail=git_detail))
+
+    # Docker build cache (SB-2305): one busy day of builds added ~19 GB, and the
+    # only alert was the generic disk row. No row when Docker is not running.
+    docker_ok = any(c.name == "Docker" and c.status is HealthStatus.OK for c in checks)
+    warn_gb = state.config.docker.build_cache_warn_gb
+    if docker_ok and warn_gb > 0:
+        record = DockerService(runner=state.runner).usage().record("Build Cache")
+        if record is not None:
+            cache_over = record.size > int(warn_gb * 1024**3)
+            rows.append(
+                DoctorRow(
+                    name="Docker build cache",
+                    status=HealthStatus.WARN if cache_over else HealthStatus.OK,
+                    detail=f"{format_bytes(record.size)}"
+                    + (" — `jt --yes docker maintain`" if cache_over else ""),
+                )
+            )
 
     # k3s build cache (SB-1631): BuildKit layers from local builds live outside
     # the CRI, so image pruning never sees them; 54 GB filled the disk unseen.
