@@ -221,11 +221,16 @@ class DockerService:
             total += usage.reclaimable_for("Build Cache")
         return total
 
-    def maintain(self, *, build_cache: bool = True) -> DockerMaintainResult:
+    def maintain(
+        self, *, build_cache: bool = True, build_cache_max_age_hours: int = 168
+    ) -> DockerMaintainResult:
         """Unattended upkeep: superseded tags, then the safe prune. Never volumes.
 
         What the weekly schedule runs (SB-1993). Volumes are never touched, whatever
         the config says: an unused volume can be another project's local database.
+        Build cache unused for ``build_cache_max_age_hours`` goes even when a build
+        still references it (SB-2279): a plain ``builder prune`` only takes dangling
+        cache, and the rest grew without bound. 0 keeps the dangling-only prune.
         Each step runs even if an earlier one failed; failures are collected, not
         raised, so the run is always reported.
         """
@@ -243,7 +248,10 @@ class DockerService:
         removed = self.remove_images([image.reference for image in stale])
         result.stale_removed = len(removed)
 
-        for cmd in self._prune_commands(all_images=False, volumes=False, build_cache=build_cache):
+        commands = self._prune_commands(all_images=False, volumes=False, build_cache=False)
+        if build_cache:
+            commands.append(self._builder_prune_command(build_cache_max_age_hours))
+        for cmd in commands:
             outcome = self.runner.run(cmd, mutating=True, timeout=300)
             result.pruned.append(" ".join(cmd))
             if not outcome.ok:
@@ -253,6 +261,20 @@ class DockerService:
         if not self.runner.dry_run:
             result.freed = max(before - self.usage().total_size, 0)
         return result
+
+    @staticmethod
+    def _builder_prune_command(max_age_hours: int) -> list[str]:
+        if max_age_hours <= 0:
+            return ["docker", "builder", "prune", "--force"]
+        return [
+            "docker",
+            "builder",
+            "prune",
+            "--all",
+            "--force",
+            "--filter",
+            f"until={max_age_hours}h",
+        ]
 
     @staticmethod
     def _prune_commands(*, all_images: bool, volumes: bool, build_cache: bool) -> list[list[str]]:

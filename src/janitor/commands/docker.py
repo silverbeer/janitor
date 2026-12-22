@@ -275,7 +275,10 @@ def maintain(
         raise typer.Exit(code=0)
     service = DockerService(runner=state.runner)
     with console.status("[info]Maintaining Docker...", spinner="dots"):
-        result = service.maintain(build_cache=state.config.docker.prune_build_cache)
+        result = service.maintain(
+            build_cache=state.config.docker.prune_build_cache,
+            build_cache_max_age_hours=state.config.docker.build_cache_max_age_hours,
+        )
     verb = "Would free" if result.dry_run else "Done"
     console.print(f"[ok]{verb}:[/] {_summary(result)}")
     for line in result.failures:

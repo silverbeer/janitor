@@ -170,6 +170,9 @@ exit code — the alert path must not break the job it reports on.
 - `jt docker schedule install` runs `jt --yes docker maintain --notify` on
   Sundays at 04:30: superseded tags, then the safe prune. **Never volumes**:
   an unused volume can be another project's local Supabase database.
+  Build cache goes by age (`docker.build_cache_max_age_hours`, default 168):
+  `builder prune --all --filter until=…`, because a plain `builder prune` only
+  takes dangling cache and the rest grew to 13 GB (SB-2279).
 - **Secrets:** launchd jobs never load `~/.zshenv`, so there is no 1Password
   token in their environment. `[notify] secret_refs` maps an env var NAME to an
   `op://` reference; jt resolves it with `op read` at send time (using

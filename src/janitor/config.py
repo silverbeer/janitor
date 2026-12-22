@@ -70,6 +70,14 @@ class DockerConfig(BaseModel):
         default=True,
         description="Remove build cache during reclaim.",
     )
+    build_cache_max_age_hours: int = Field(
+        default=168,
+        ge=0,
+        description=(
+            "`jt docker maintain` removes build cache unused for longer than this, "
+            "dangling or not. 0 keeps the old behaviour: dangling cache only."
+        ),
+    )
     log_file: ExpandedPath = Field(
         default_factory=lambda: (
             Path.home() / "Library" / "Logs" / "janitor" / "docker-maintain.log"
