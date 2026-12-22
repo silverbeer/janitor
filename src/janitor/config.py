@@ -71,11 +71,19 @@ class DockerConfig(BaseModel):
         description="Remove build cache during reclaim.",
     )
     build_cache_max_age_hours: int = Field(
-        default=168,
+        default=24,
         ge=0,
         description=(
             "`jt docker maintain` removes build cache unused for longer than this, "
-            "dangling or not. 0 keeps the old behaviour: dangling cache only."
+            "dangling or not. 0 keeps the old behaviour: dangling cache only. "
+            "24 h, because one busy day of builds added ~19 GB (SB-2305)."
+        ),
+    )
+    build_cache_warn_gb: float = Field(
+        default=15.0,
+        ge=0,
+        description=(
+            "`jt doctor` warns when Docker's build cache exceeds this many GB; 0 disables."
         ),
     )
     log_file: ExpandedPath = Field(
@@ -84,8 +92,18 @@ class DockerConfig(BaseModel):
         ),
         description="Where the scheduled `jt docker maintain` writes its output (SB-1993).",
     )
+    schedule_daily: bool = Field(
+        default=True,
+        description=(
+            "Run every day instead of weekly. Busy build days add tens of GB, more "
+            "than a weekly run can keep up with (SB-2305)."
+        ),
+    )
     schedule_weekday: int = Field(
-        default=0, ge=0, le=6, description="Weekly run day (launchd: 0 = Sunday)."
+        default=0,
+        ge=0,
+        le=6,
+        description="Weekly run day (launchd: 0 = Sunday); ignored when schedule_daily.",
     )
     schedule_hour: int = Field(default=4, ge=0, le=23, description="Run hour (local).")
     schedule_minute: int = Field(
