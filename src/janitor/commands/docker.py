@@ -284,7 +284,12 @@ def maintain(
     for line in result.failures:
         err_console.print(f"[err]✗ {line}[/]")
     if notify:
-        event = docker_maintain_event(result, _summary(result), host=state.config.notify.host)
+        event = docker_maintain_event(
+            result,
+            _summary(result),
+            host=state.config.notify.host,
+            log_file=str(state.config.docker.log_file),
+        )
         send_all(state, [event])
     if result.failures:
         raise typer.Exit(code=1)

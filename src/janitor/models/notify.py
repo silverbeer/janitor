@@ -30,6 +30,11 @@ class NotifyEvent(BaseModel):
     title: str
     body: str = ""
     dedupe_key: str | None = None
+    message: str = ""
+    """The whole message in Telegram's HTML subset (SB-2331); sb-notify sends it
+    in place of title + body, converted per platform. Empty: title + body."""
+    hint: str | None = None
+    """The command that fixes it; goes into the Linear ticket link."""
 
 
 class NotifyOutcome(enum.StrEnum):

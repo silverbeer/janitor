@@ -23,7 +23,14 @@ from janitor.models.common import HealthStatus
 from janitor.models.docker import DockerMaintainResult
 from janitor.models.k3s import K3sMaintainResult
 from janitor.models.notify import DoctorRow, NotifyEvent, NotifyOutcome, NotifyResult
+from janitor.services.notify_format import (
+    doctor_message,
+    hint_for,
+    linear_ticket_url,
+    maintain_message,
+)
 from janitor.services.shell import ShellRunner, which
+from janitor.utils.format import format_bytes
 
 __all__ = ["SOURCE", "Notifier", "docker_maintain_event", "doctor_events", "maintain_event"]
 
@@ -42,6 +49,15 @@ _EXIT_CODES = {
 }
 
 _LEVELS = {HealthStatus.WARN: "warn", HealthStatus.ERROR: "error"}
+
+#: A row's heading when it has no label of its own ("Docker build cache · needs attention").
+_STATUS_TEXT = {"warn": "needs attention", "error": "critical"}
+
+#: sb-notify's usage-error exit: what an older version says to flags it lacks.
+_EXIT_USAGE = 2
+
+#: Levels whose alert carries a "Create Linear ticket" button. A clean run does not.
+_TICKET_LEVELS = frozenset({"warn", "error", "critical"})
 
 
 def _host() -> str:
@@ -66,6 +82,7 @@ def doctor_events(rows: Sequence[DoctorRow], *, host: str | None = None) -> list
         if level is None:
             continue
         slug = _slug(row.name)
+        status_text = row.label or _STATUS_TEXT[level]
         events.append(
             NotifyEvent(
                 level=level,
@@ -73,16 +90,41 @@ def doctor_events(rows: Sequence[DoctorRow], *, host: str | None = None) -> list
                 title=f"{row.name} {row.label or row.status.value} on {where}",
                 body=row.detail,
                 dedupe_key=f"jt:doctor:{where}:{slug}:{row.status.value}",
+                message=doctor_message(
+                    name=row.name,
+                    slug=slug,
+                    level=level,
+                    status_text=status_text,
+                    detail=row.detail,
+                    label=row.label,
+                    host=where,
+                ),
+                hint=hint_for(slug, row.detail),
             )
         )
     return events
 
 
 def maintain_event(
-    result: K3sMaintainResult, summary: str, *, host: str | None = None
+    result: K3sMaintainResult,
+    summary: str,
+    *,
+    host: str | None = None,
+    log_file: str | None = None,
 ) -> NotifyEvent:
     """The event for one `jt k3s maintain` run: ``error`` on any failure, else ``info``."""
     where = host or _host()
+    freed = result.image_bytes + result.build_cache_freed
+    message = maintain_message(
+        what="k3s upkeep",
+        icon="☸️",
+        host=where,
+        freed=format_bytes(freed) if freed else None,
+        summary=summary,
+        failures=result.failures,
+        extra=result.trim,
+        log_file=log_file,
+    )
     if result.failures:
         return NotifyEvent(
             level="error",
@@ -90,6 +132,8 @@ def maintain_event(
             title=f"k3s maintain failed on {where}: {len(result.failures)} failure(s)",
             body="\n".join([*result.failures, "", summary]),
             dedupe_key=f"jt:k3s-maintain:{where}:failed",
+            message=message,
+            hint=f"tail -50 {log_file}" if log_file else None,
         )
     body = summary + (f"\n{result.trim}" if result.trim else "")
     return NotifyEvent(
@@ -97,14 +141,28 @@ def maintain_event(
         kind="jt.k3s.maintain",
         title=f"k3s maintain ok on {where}",
         body=body,
+        message=message,
     )
 
 
 def docker_maintain_event(
-    result: DockerMaintainResult, summary: str, *, host: str | None = None
+    result: DockerMaintainResult,
+    summary: str,
+    *,
+    host: str | None = None,
+    log_file: str | None = None,
 ) -> NotifyEvent:
     """The event for one `jt docker maintain` run: ``error`` on any failure, else ``info``."""
     where = host or _host()
+    message = maintain_message(
+        what="Docker cleanup",
+        icon="🐳",
+        host=where,
+        freed=format_bytes(result.freed) if result.freed else None,
+        summary=summary,
+        failures=result.failures,
+        log_file=log_file,
+    )
     if result.failures:
         return NotifyEvent(
             level="error",
@@ -112,12 +170,15 @@ def docker_maintain_event(
             title=f"docker maintain failed on {where}: {len(result.failures)} failure(s)",
             body="\n".join([*result.failures, "", summary]),
             dedupe_key=f"jt:docker-maintain:{where}:failed",
+            message=message,
+            hint=f"tail -50 {log_file}" if log_file else None,
         )
     return NotifyEvent(
         level="info",
         kind="jt.docker.maintain",
         title=f"docker maintain ok on {where}",
         body=summary,
+        message=message,
     )
 
 
@@ -146,6 +207,31 @@ class Notifier:
         except RuntimeError as exc:
             return NotifyResult(event=event, outcome=NotifyOutcome.FAILED, detail=str(exc))
 
+        plain = self._command(executable, event)
+        rich = self._rich_flags(event)
+        result = self.runner.run(
+            plain + rich,
+            mutating=True,
+            timeout=self.config.timeout_seconds,
+            env=env or None,
+        )
+        if rich and result.returncode == _EXIT_USAGE:
+            # An sb-notify older than 0.9 refuses --message/--button. The alert
+            # matters more than its looks: resend it plain (SB-2331).
+            logger.info("notify.fallback_plain", kind=event.kind)
+            result = self.runner.run(
+                plain, mutating=True, timeout=self.config.timeout_seconds, env=env or None
+            )
+        outcome = _EXIT_CODES.get(result.returncode, NotifyOutcome.FAILED)
+        if result.returncode == 127:
+            outcome = NotifyOutcome.UNAVAILABLE
+        lines = (result.stderr.strip() or result.stdout.strip()).splitlines()
+        detail = lines[-1] if lines else ""
+        logger.info("notify.send", kind=event.kind, level=event.level, outcome=outcome.value)
+        return NotifyResult(event=event, outcome=outcome, detail=detail)
+
+    def _command(self, executable: str, event: NotifyEvent) -> list[str]:
+        """`sb-notify send` with title + body: what every sb-notify version takes."""
         command = [
             executable,
             "send",
@@ -164,20 +250,26 @@ class Notifier:
             command += ["--dedupe-key", event.dedupe_key]
         if self.config.config_file is not None:
             command += ["--config", str(self.config.config_file)]
+        return command
 
-        result = self.runner.run(
-            command,
-            mutating=True,
-            timeout=self.config.timeout_seconds,
-            env=env or None,
-        )
-        outcome = _EXIT_CODES.get(result.returncode, NotifyOutcome.FAILED)
-        if result.returncode == 127:
-            outcome = NotifyOutcome.UNAVAILABLE
-        lines = (result.stderr.strip() or result.stdout.strip()).splitlines()
-        detail = lines[-1] if lines else ""
-        logger.info("notify.send", kind=event.kind, level=event.level, outcome=outcome.value)
-        return NotifyResult(event=event, outcome=outcome, detail=detail)
+    def _rich_flags(self, event: NotifyEvent) -> list[str]:
+        """The formatted message and buttons (sb-notify >= 0.9), or nothing."""
+        if not self.config.rich_messages or not event.message:
+            return []
+        flags = ["--message", event.message, "--message-format", "html"]
+        if self.config.linear_team and event.level in _TICKET_LEVELS:
+            url = linear_ticket_url(
+                team=self.config.linear_team,
+                title=event.title,
+                body=event.body,
+                kind=event.kind,
+                host=self.config.host or _host(),
+                hint=event.hint,
+                labels=self.config.linear_labels,
+                estimate=self.config.linear_estimate,
+            )
+            flags += ["--button", f"📋 Create Linear ticket={url}"]
+        return flags
 
     def _secrets(self) -> dict[str, str]:
         """Resolve ``secret_refs`` with ``op read``. Raises RuntimeError naming the var."""
