@@ -22,6 +22,8 @@ __all__ = [
     "linear_ticket_url",
     "maintain_message",
     "split_hint",
+    "ticket_description",
+    "ticket_line",
     "usage_bar",
 ]
 
@@ -150,6 +152,24 @@ def maintain_message(
     return "\n".join(lines)
 
 
+def ticket_description(
+    *, body: str, kind: str, host: str, hint: str | None, now: datetime | None = None
+) -> str:
+    """The Linear issue description for an alert (Markdown), filed or pre-filled."""
+    when = (now or datetime.now()).strftime("%Y-%m-%d %H:%M")
+    parts = [body.strip()] if body.strip() else []
+    if hint:
+        parts.append(f"Suggested next step: `{hint}`")
+    parts.append(f"From jt alert `{kind}` on {host}, {when}.")
+    return "\n\n".join(parts)
+
+
+def ticket_line(identifier: str, url: str, *, reused: bool) -> str:
+    """The message line that links the alert's ticket (SB-2333)."""
+    verb = "already open" if reused else "filed"
+    return f'🎫 Linear: <a href="{html.escape(url)}">{_e(identifier)}</a> {verb}'
+
+
 def linear_ticket_url(
     *,
     team: str,
@@ -164,15 +184,11 @@ def linear_ticket_url(
 ) -> str:
     """A pre-filled "new issue" link (https://linear.app/docs/create-new-issue-urls).
 
-    A link, not a callback: it works through a plain incoming webhook, needs no
-    receiver, and nothing is filed until a person presses Create in Linear.
+    The fallback when jt cannot file the ticket itself (SB-2333): no API key,
+    Linear down. Nothing is filed until a person presses Create in Linear.
     """
-    when = (now or datetime.now()).strftime("%Y-%m-%d %H:%M")
-    parts = [body.strip()] if body.strip() else []
-    if hint:
-        parts.append(f"Suggested next step: `{hint}`")
-    parts.append(f"From jt alert `{kind}` on {host}, {when}.")
-    query: dict[str, str] = {"title": title, "description": "\n\n".join(parts)}
+    description = ticket_description(body=body, kind=kind, host=host, hint=hint, now=now)
+    query: dict[str, str] = {"title": title, "description": description}
     if labels:
         query["labels"] = ",".join(labels)
     if estimate is not None:

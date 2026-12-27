@@ -178,11 +178,21 @@ exit code — the alert path must not break the job it reports on.
   (default 15).
 - **Message layout** lives in `services/notify_format.py` (SB-2331): jt writes
   Telegram-subset HTML (`<b>` first line = Slack header, `<hr>` = divider) and
-  passes it as `--message`; sb-notify converts it per platform. Warn/error
-  alerts get a "Create Linear ticket" **link** button (pre-filled
-  `linear.app/team/<team>/new`, `[notify] linear_team`, `""` = off), so no Slack
-  app or receiver is needed. Needs sb-notify ≥ 0.9; an older one exits 2 on the
-  new flags and jt resends the alert plain.
+  passes it as `--message`; sb-notify converts it per platform. Needs sb-notify
+  ≥ 0.9; an older one exits 2 on the new flags and jt resends the alert plain.
+- **Linear tickets** (`services/linear.py`, SB-2333): for a warn/error alert jt
+  FILES the issue itself through Linear's GraphQL API (key from `op read
+  [notify] linear_key_ref`, default `op://agents/linear_api_key/password`) and
+  the alert carries a `🎫 Linear: SB-N` line plus an `Open SB-N` button (and the
+  link in `--body`). One ticket per `kind` + host while it is open — NOT per
+  dedupe key, which holds the level, so warn → error reuses it; a completed or
+  canceled ticket lets the next alert file anew. State: `linear_state_file`
+  (`~/.janitor/state/linear-tickets.json`). Any failure (no key, Linear down) is
+  logged and the alert goes out with SB-2331's pre-filled "Create Linear ticket"
+  link instead; an outage while checking an open ticket never files a duplicate.
+  `linear_file = false` = link only; `linear_team = ""` = no tickets at all.
+  Slack incoming webhooks return no message ts, so a thread reply is impossible:
+  the link lives in the message. Tests: an autouse fixture refuses the network.
 - **Secrets:** launchd jobs never load `~/.zshenv`, so there is no 1Password
   token in their environment. `[notify] secret_refs` maps an env var NAME to an
   `op://` reference; jt resolves it with `op read` at send time (using

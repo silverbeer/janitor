@@ -578,8 +578,7 @@ class NotifyConfig(BaseModel):
     linear_team: str = Field(
         default="SB",
         description=(
-            "Team key for the 'Create Linear ticket' button on warn/error alerts; "
-            "empty turns the button off."
+            "Team key for the ticket jt files for a warn/error alert; empty turns tickets off."
         ),
     )
     linear_labels: list[str] = Field(
@@ -587,7 +586,22 @@ class NotifyConfig(BaseModel):
         description="Labels the ticket link pre-fills (Linear ignores unknown ones).",
     )
     linear_estimate: int | None = Field(
-        default=1, ge=0, description="Estimate the ticket link pre-fills; none to leave blank."
+        default=1, ge=0, description="Estimate the ticket gets; none to leave blank."
+    )
+    linear_file: bool = Field(
+        default=True,
+        description=(
+            "File the ticket through Linear's API and link it in the alert (SB-2333). "
+            "False, or any failure filing it, falls back to the pre-filled link button."
+        ),
+    )
+    linear_key_ref: str = Field(
+        default="op://agents/linear_api_key/password",
+        description="`op://` reference to a Linear API key, read with `op read` at send time.",
+    )
+    linear_state_file: ExpandedPath = Field(
+        default_factory=lambda: Path.home() / ".janitor" / "state" / "linear-tickets.json",
+        description="Which open ticket belongs to which alert (kind + host -> issue id).",
     )
 
 

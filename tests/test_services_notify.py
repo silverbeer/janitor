@@ -87,7 +87,7 @@ def test_maintain_event_failure_is_error_with_every_failure() -> None:
 
 def test_send_builds_the_sb_notify_command(on_path: None, tmp_path: Path) -> None:
     fake = FakeRunner()
-    config = NotifyConfig(config_file=tmp_path / "c.toml")
+    config = NotifyConfig(config_file=tmp_path / "c.toml", linear_file=False)
     result = Notifier(fake, config).send(_event())
     assert result.outcome is NotifyOutcome.SENT and result.ok
     assert fake.calls == [
@@ -175,6 +175,7 @@ def test_secret_goes_to_the_environment_never_argv(on_path: None, tmp_path: Path
     config = NotifyConfig(
         secret_refs={"SB_NOTIFY_SLACK_ALERTS_WEBHOOK": "op://agents/sb-slack/alerts-webhook"},
         op_token_file=token,
+        linear_file=False,
     )
     result = Notifier(fake, config).send(_event())
     assert result.outcome is NotifyOutcome.SENT
