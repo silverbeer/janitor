@@ -185,6 +185,59 @@ def test_logs_size_empty(
     assert result.exit_code == 0
 
 
+# --- Docker build cache row (SB-2305) ------------------------------------------
+
+
+def _doctor_with_docker_cache(
+    fake: FakeRunner, monkeypatch: pytest.MonkeyPatch, size: str, *, docker_ok: bool = True
+) -> str:
+    from pathlib import Path
+
+    from janitor.models.common import HealthStatus, ToolCheck
+    from janitor.models.disk import DiskUsage
+
+    status = HealthStatus.OK if docker_ok else HealthStatus.UNKNOWN
+    monkeypatch.setattr(
+        "janitor.services.system.SystemService.all_checks",
+        lambda self: [ToolCheck(name="Docker", available=docker_ok, status=status, version="29")],
+    )
+    monkeypatch.setattr(
+        "janitor.services.disk.DiskService.usage",
+        lambda self, path=None: DiskUsage(path=Path("/"), total=100, used=10, free=90),
+    )
+    fake.stub(
+        ["docker", "system", "df"],
+        stdout=json.dumps({"Type": "Build Cache", "Size": size, "Reclaimable": "0B"}),
+    )
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 0
+    return result.stdout
+
+
+def test_doctor_warns_on_big_docker_build_cache(
+    patched_runner: FakeRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = _doctor_with_docker_cache(patched_runner, monkeypatch, "27.87GB")
+    assert "Docker build cache" in out
+    assert "need attention" in out
+
+
+def test_doctor_small_docker_build_cache_is_ok(
+    patched_runner: FakeRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = _doctor_with_docker_cache(patched_runner, monkeypatch, "2GB")
+    assert "Docker build cache" in out
+    assert "All systems healthy" in out
+
+
+def test_doctor_no_docker_build_cache_row_without_docker(
+    patched_runner: FakeRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = _doctor_with_docker_cache(patched_runner, monkeypatch, "99GB", docker_ok=False)
+    assert "Docker build cache" not in out
+    assert not any(c[:3] == ["docker", "system", "df"] for c in patched_runner.calls)
+
+
 # --- k3s build cache row (SB-1631) ---------------------------------------------
 
 

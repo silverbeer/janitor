@@ -57,7 +57,7 @@ def test_maintain_removes_stale_then_safe_prune(docker: FakeRunner) -> None:
     assert ["docker", "rmi", "w:old1"] in docker.calls
     assert result.pruned == [
         "docker system prune --force",
-        "docker builder prune --all --force --filter until=168h",
+        "docker builder prune --all --force --filter until=24h",
     ]
     assert result.freed == 3 * 1024**3
     assert result.failures == []
@@ -93,7 +93,7 @@ def test_maintain_collects_prune_failures(docker: FakeRunner) -> None:
     docker.stub(["docker", "builder", "prune"], returncode=1, stderr="x\nbuildkit busy")
     result = _service(docker).maintain()
     assert result.failures == [
-        "docker builder prune --all --force --filter until=168h: buildkit busy"
+        "docker builder prune --all --force --filter until=24h: buildkit busy"
     ]
     assert "docker system prune --force" in result.pruned
 
@@ -169,12 +169,25 @@ def test_schedule_install_status_uninstall(docker: FakeRunner, darwin: Path) -> 
     env = {**ENV, "JANITOR_DOCKER__LOG_FILE": str(darwin.parent / "d.log")}
     result = runner.invoke(app, ["docker", "schedule", "install"], env=env)
     assert result.exit_code == 0, result.output
-    assert "weekly on Sunday at 04:30" in result.stdout
+    assert "daily at 04:30" in result.stdout
     data = plistlib.loads((darwin / "com.silverbeer.janitor.docker-maintain.plist").read_bytes())
     assert data["ProgramArguments"] == ["/bin/jt", "--yes", "docker", "maintain", "--notify"]
-    assert data["StartCalendarInterval"] == {"Hour": 4, "Minute": 30, "Weekday": 0}
+    assert data["StartCalendarInterval"] == {"Hour": 4, "Minute": 30}
     assert "loaded" in runner.invoke(app, ["docker", "schedule", "status"], env=env).stdout
     assert "Removed" in runner.invoke(app, ["docker", "schedule", "uninstall"], env=env).stdout
+
+
+def test_schedule_install_weekly_when_not_daily(docker: FakeRunner, darwin: Path) -> None:
+    env = {
+        **ENV,
+        "JANITOR_DOCKER__LOG_FILE": str(darwin.parent / "d.log"),
+        "JANITOR_DOCKER__SCHEDULE_DAILY": "false",
+    }
+    result = runner.invoke(app, ["docker", "schedule", "install"], env=env)
+    assert result.exit_code == 0, result.output
+    assert "weekly on Sunday at 04:30" in result.stdout
+    data = plistlib.loads((darwin / "com.silverbeer.janitor.docker-maintain.plist").read_bytes())
+    assert data["StartCalendarInterval"] == {"Hour": 4, "Minute": 30, "Weekday": 0}
 
 
 def test_schedule_install_guards(docker: FakeRunner, monkeypatch: pytest.MonkeyPatch) -> None:

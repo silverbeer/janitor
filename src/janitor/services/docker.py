@@ -222,7 +222,7 @@ class DockerService:
         return total
 
     def maintain(
-        self, *, build_cache: bool = True, build_cache_max_age_hours: int = 168
+        self, *, build_cache: bool = True, build_cache_max_age_hours: int = 24
     ) -> DockerMaintainResult:
         """Unattended upkeep: superseded tags, then the safe prune. Never volumes.
 
