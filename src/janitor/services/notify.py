@@ -23,11 +23,20 @@ from janitor.models.common import HealthStatus
 from janitor.models.docker import DockerMaintainResult
 from janitor.models.k3s import K3sMaintainResult
 from janitor.models.notify import DoctorRow, NotifyEvent, NotifyOutcome, NotifyResult
+from janitor.services.linear import (
+    LinearError,
+    LinearFiler,
+    LinearTicket,
+    Transport,
+    http_transport,
+)
 from janitor.services.notify_format import (
     doctor_message,
     hint_for,
     linear_ticket_url,
     maintain_message,
+    ticket_description,
+    ticket_line,
 )
 from janitor.services.shell import ShellRunner, which
 from janitor.utils.format import format_bytes
@@ -56,7 +65,8 @@ _STATUS_TEXT = {"warn": "needs attention", "error": "critical"}
 #: sb-notify's usage-error exit: what an older version says to flags it lacks.
 _EXIT_USAGE = 2
 
-#: Levels whose alert carries a "Create Linear ticket" button. A clean run does not.
+#: Levels whose alert gets a Linear ticket (filed, or a link to file one). A clean
+#: run does not.
 _TICKET_LEVELS = frozenset({"warn", "error", "critical"})
 
 
@@ -185,9 +195,17 @@ def docker_maintain_event(
 class Notifier:
     """Send :class:`NotifyEvent` through the sb-notify CLI."""
 
-    def __init__(self, runner: ShellRunner, config: NotifyConfig) -> None:
+    def __init__(
+        self,
+        runner: ShellRunner,
+        config: NotifyConfig,
+        *,
+        linear_transport: Transport | None = None,
+    ) -> None:
         self.runner = runner
         self.config = config
+        #: Tests pass a fake; unset, the API key is read with `op read` per send.
+        self.linear_transport = linear_transport
 
     def send(self, event: NotifyEvent) -> NotifyResult:
         """Send one event. Never raises; the outcome says what happened."""
@@ -207,8 +225,9 @@ class Notifier:
         except RuntimeError as exc:
             return NotifyResult(event=event, outcome=NotifyOutcome.FAILED, detail=str(exc))
 
-        plain = self._command(executable, event)
-        rich = self._rich_flags(event)
+        ticket = self._ticket(event)
+        plain = self._command(executable, event, ticket)
+        rich = self._rich_flags(event, ticket)
         result = self.runner.run(
             plain + rich,
             mutating=True,
@@ -230,7 +249,9 @@ class Notifier:
         logger.info("notify.send", kind=event.kind, level=event.level, outcome=outcome.value)
         return NotifyResult(event=event, outcome=outcome, detail=detail)
 
-    def _command(self, executable: str, event: NotifyEvent) -> list[str]:
+    def _command(
+        self, executable: str, event: NotifyEvent, ticket: LinearTicket | None = None
+    ) -> list[str]:
         """`sb-notify send` with title + body: what every sb-notify version takes."""
         command = [
             executable,
@@ -244,20 +265,67 @@ class Notifier:
             "--title",
             event.title,
         ]
-        if event.body:
-            command += ["--body", event.body]
+        body = event.body
+        if ticket is not None:
+            body = f"{body}\n\nLinear: {ticket.identifier} {ticket.url}".strip()
+        if body:
+            command += ["--body", body]
         if event.dedupe_key:
             command += ["--dedupe-key", event.dedupe_key]
         if self.config.config_file is not None:
             command += ["--config", str(self.config.config_file)]
         return command
 
-    def _rich_flags(self, event: NotifyEvent) -> list[str]:
+    def _ticket_wanted(self, event: NotifyEvent) -> bool:
+        return bool(self.config.linear_team) and event.level in _TICKET_LEVELS
+
+    def _ticket(self, event: NotifyEvent) -> LinearTicket | None:
+        """File (or find open) this alert's Linear ticket; None when off or it failed.
+
+        A failure is logged and never raised: the alert goes out regardless, with
+        the pre-filled link in place of the ticket.
+        """
+        if not (self.config.linear_file and self._ticket_wanted(event)):
+            return None
+        host = self.config.host or _host()
+        try:
+            transport = self.linear_transport or http_transport(
+                self._op_read("Linear API key", self.config.linear_key_ref)
+            )
+            filer = LinearFiler(
+                transport,
+                team=self.config.linear_team,
+                labels=self.config.linear_labels,
+                estimate=self.config.linear_estimate,
+                state_file=self.config.linear_state_file,
+            )
+            return filer.ticket_for(
+                f"{event.kind}:{host}",
+                title=event.title,
+                description=ticket_description(
+                    body=event.body, kind=event.kind, host=host, hint=event.hint
+                ),
+            )
+        except (LinearError, RuntimeError, OSError) as exc:
+            logger.warning("linear.file_failed", kind=event.kind, error=str(exc))
+            return None
+
+    def _rich_flags(self, event: NotifyEvent, ticket: LinearTicket | None = None) -> list[str]:
         """The formatted message and buttons (sb-notify >= 0.9), or nothing."""
         if not self.config.rich_messages or not event.message:
             return []
+        if ticket is not None:
+            line = ticket_line(ticket.identifier, ticket.url, reused=ticket.reused)
+            return [
+                "--message",
+                f"{event.message}\n{line}",
+                "--message-format",
+                "html",
+                "--button",
+                f"🎫 Open {ticket.identifier}={ticket.url}",
+            ]
         flags = ["--message", event.message, "--message-format", "html"]
-        if self.config.linear_team and event.level in _TICKET_LEVELS:
+        if self._ticket_wanted(event):
             url = linear_ticket_url(
                 team=self.config.linear_team,
                 title=event.title,
@@ -273,8 +341,10 @@ class Notifier:
 
     def _secrets(self) -> dict[str, str]:
         """Resolve ``secret_refs`` with ``op read``. Raises RuntimeError naming the var."""
-        if not self.config.secret_refs:
-            return {}
+        return {name: self._op_read(name, ref) for name, ref in self.config.secret_refs.items()}
+
+    def _op_env(self) -> dict[str, str]:
+        """The environment `op` needs: the service-account token from its file, if any."""
         op_env: dict[str, str] = {}
         token_file = self.config.op_token_file
         if not os.environ.get("OP_SERVICE_ACCOUNT_TOKEN") and token_file is not None:
@@ -284,13 +354,15 @@ class Notifier:
                 raise RuntimeError(f"cannot read op token file {token_file}: {exc}") from exc
             if token:
                 op_env["OP_SERVICE_ACCOUNT_TOKEN"] = token
-        resolved: dict[str, str] = {}
-        for name, ref in self.config.secret_refs.items():
-            result = self.runner.run(["op", "read", ref], timeout=30, env=op_env or None)
-            value = result.stdout.strip()
-            if not result.ok or not value:
-                # stderr from `op` names the reference, never the value.
-                reason = result.stderr.strip().splitlines()[-1:] or ["empty value"]
-                raise RuntimeError(f"op read failed for {name}: {reason[0]}")
-            resolved[name] = value
-        return resolved
+        return op_env
+
+    def _op_read(self, name: str, ref: str) -> str:
+        """One `op read`. Raises RuntimeError naming ``name``, never the value."""
+        env = self._op_env()
+        result = self.runner.run(["op", "read", ref], timeout=30, env=env or None)
+        value = result.stdout.strip()
+        if not result.ok or not value:
+            # stderr from `op` names the reference, never the value.
+            reason = result.stderr.strip().splitlines()[-1:] or ["empty value"]
+            raise RuntimeError(f"op read failed for {name}: {reason[0]}")
+        return value

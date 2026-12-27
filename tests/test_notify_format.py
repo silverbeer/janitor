@@ -238,7 +238,7 @@ def _flag(call: list[str], name: str) -> list[str]:
 
 def test_send_rich_message_with_ticket_button(on_path: None) -> None:
     fake = FakeRunner()
-    Notifier(fake, NotifyConfig(host="mini")).send(_rich_event())
+    Notifier(fake, NotifyConfig(host="mini", linear_file=False)).send(_rich_event())
     (call,) = fake.calls
     assert _flag(call, "--message") == ["<b>m</b>"]
     assert _flag(call, "--message-format") == ["html"]
@@ -288,7 +288,7 @@ class _OldSbNotify(FakeRunner):
 
 def test_old_sb_notify_gets_a_plain_resend(on_path: None) -> None:
     fake = _OldSbNotify()
-    result = Notifier(fake, NotifyConfig()).send(_rich_event())
+    result = Notifier(fake, NotifyConfig(linear_file=False)).send(_rich_event())
     assert result.outcome is NotifyOutcome.SENT
     first, second = fake.calls
     assert "--message" in first
@@ -299,6 +299,6 @@ def test_old_sb_notify_gets_a_plain_resend(on_path: None) -> None:
 def test_other_failures_are_not_resent(on_path: None) -> None:
     fake = FakeRunner()
     fake.stub([SB, "send"], returncode=1, stderr="slack: HTTP 500")
-    result = Notifier(fake, NotifyConfig()).send(_rich_event())
+    result = Notifier(fake, NotifyConfig(linear_file=False)).send(_rich_event())
     assert result.outcome is NotifyOutcome.FAILED
     assert len(fake.calls) == 1

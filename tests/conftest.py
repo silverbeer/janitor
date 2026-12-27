@@ -118,3 +118,17 @@ def _isolated_cargo_roots(
     """Never let `jt doctor` or `reclaim` size the machine's real ~/gitrepos (SB-2064)."""
     empty = tmp_path_factory.mktemp("cargo-roots")
     monkeypatch.setenv("JANITOR_DISK__CARGO_ROOTS", f'["{empty}"]')
+
+
+@pytest.fixture(autouse=True)
+def _no_linear_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test reaches Linear: the real transport refuses (SB-2333)."""
+    from janitor.services import linear, notify
+
+    def refuse(api_key: str, *, timeout: float = 20.0) -> linear.Transport:
+        def post(query: str, variables: dict[str, object]) -> dict[str, object]:
+            raise linear.LinearError("tests never reach Linear")
+
+        return post
+
+    monkeypatch.setattr(notify, "http_transport", refuse)
