@@ -288,7 +288,12 @@ def maintain(
     for line in result.failures:
         err_console.print(f"[err]✗ {line}[/]")
     if notify:
-        event = maintain_event(result, _summary(result), host=state.config.notify.host)
+        event = maintain_event(
+            result,
+            _summary(result),
+            host=state.config.notify.host,
+            log_file=str(state.config.k3s.log_file),
+        )
         send_all(state, [event])
     if result.failures:
         raise typer.Exit(code=1)

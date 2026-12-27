@@ -176,6 +176,13 @@ exit code — the alert path must not break the job it reports on.
   (SB-2279). Weekly with a 168 h age lost to one busy build day, ~30 GB (SB-2305).
   `jt doctor` warns when Docker's build cache passes `docker.build_cache_warn_gb`
   (default 15).
+- **Message layout** lives in `services/notify_format.py` (SB-2331): jt writes
+  Telegram-subset HTML (`<b>` first line = Slack header, `<hr>` = divider) and
+  passes it as `--message`; sb-notify converts it per platform. Warn/error
+  alerts get a "Create Linear ticket" **link** button (pre-filled
+  `linear.app/team/<team>/new`, `[notify] linear_team`, `""` = off), so no Slack
+  app or receiver is needed. Needs sb-notify ≥ 0.9; an older one exits 2 on the
+  new flags and jt resends the alert plain.
 - **Secrets:** launchd jobs never load `~/.zshenv`, so there is no 1Password
   token in their environment. `[notify] secret_refs` maps an env var NAME to an
   `op://` reference; jt resolves it with `op read` at send time (using

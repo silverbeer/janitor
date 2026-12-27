@@ -568,6 +568,27 @@ class NotifyConfig(BaseModel):
     timeout_seconds: float = Field(
         default=60.0, gt=0, description="Upper bound on one sb-notify send."
     )
+    rich_messages: bool = Field(
+        default=True,
+        description=(
+            "Send a formatted message and buttons (needs sb-notify >= 0.9). An older "
+            "sb-notify refuses the flags; jt then resends title + body (SB-2331)."
+        ),
+    )
+    linear_team: str = Field(
+        default="SB",
+        description=(
+            "Team key for the 'Create Linear ticket' button on warn/error alerts; "
+            "empty turns the button off."
+        ),
+    )
+    linear_labels: list[str] = Field(
+        default_factory=lambda: ["adhoc", "JT"],
+        description="Labels the ticket link pre-fills (Linear ignores unknown ones).",
+    )
+    linear_estimate: int | None = Field(
+        default=1, ge=0, description="Estimate the ticket link pre-fills; none to leave blank."
+    )
 
 
 class DoctorConfig(BaseModel):
