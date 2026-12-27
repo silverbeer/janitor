@@ -94,8 +94,30 @@ def usage_bar(label: str | None) -> str | None:
     return "█" * filled + "░" * (_BAR_WIDTH - filled) + f" {percent:.0f}%"
 
 
+#: What a suggested command does, for the ones jt suggests by name (SB-2332).
+#: "Next:" read as an order even for a command that only reports.
+_HINT_LABELS: dict[str, str] = {
+    "jt disk reclaim": "🔍 See what can be freed",
+    "jt git audit": "🔍 See what needs review",
+    "jt k3s schedule status": "🔍 Check the schedule",
+}
+
+
+def hint_label(command: str) -> str:
+    """How an alert introduces `command`: 🔍 when it only looks, 🧹 when it deletes."""
+    if command in _HINT_LABELS:
+        return _HINT_LABELS[command]
+    if command.startswith("tail "):
+        return "📜 Read the log"
+    if "--dry-run" in command:
+        return "🔍 Preview the cleanup"
+    if "--yes" in command:
+        return "🧹 Free it"
+    return "🔍 Look into it"
+
+
 def _footer(hint: str | None) -> list[str]:
-    return ["<hr>", f"👉 Next: <code>{_e(hint)}</code>"] if hint else []
+    return ["<hr>", f"{hint_label(hint)}: <code>{_e(hint)}</code>"] if hint else []
 
 
 def doctor_message(

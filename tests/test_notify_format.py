@@ -22,6 +22,7 @@ from janitor.services.notify import (
 from janitor.services.notify_format import (
     doctor_message,
     hint_for,
+    hint_label,
     icon_for,
     linear_ticket_url,
     maintain_message,
@@ -68,6 +69,22 @@ def test_split_hint_and_defaults() -> None:
     assert hint_for("k3s-version", "v1.36") is None
 
 
+@pytest.mark.parametrize(
+    ("command", "label"),
+    [
+        ("jt disk reclaim", "🔍 See what can be freed"),
+        ("jt git audit", "🔍 See what needs review"),
+        ("jt k3s schedule status", "🔍 Check the schedule"),
+        ("tail -50 /x.log", "📜 Read the log"),
+        ("jt --dry-run disk cargo-clean", "🔍 Preview the cleanup"),
+        ("jt --yes docker maintain", "🧹 Free it"),
+        ("jt something", "🔍 Look into it"),
+    ],
+)
+def test_hint_label_says_what_the_command_does(command: str, label: str) -> None:
+    assert hint_label(command) == label
+
+
 def test_icons() -> None:
     assert icon_for("disk") == "💾"
     assert icon_for("docker-build-cache") == "🐳"
@@ -93,7 +110,7 @@ def test_doctor_message_disk_layout() -> None:
     assert lines[1] == "⚠️ Warning on <b>mac-mini</b>"
     assert "<code>█████████████████░░░ 83%</code>" in lines
     assert "<hr>" in lines
-    assert lines[-1] == "👉 Next: <code>jt disk reclaim</code>"
+    assert lines[-1] == "🔍 See what can be freed: <code>jt disk reclaim</code>"
 
 
 def test_doctor_message_escapes_html() -> None:
@@ -107,7 +124,7 @@ def test_doctor_message_escapes_html() -> None:
         host="h",
     )
     assert "A&lt;b&gt;" in message and "1 &lt; 2 &amp; 3" in message
-    assert "🚨 Error" in message and "Next" not in message
+    assert "🚨 Error" in message and "<hr>" not in message
 
 
 def test_maintain_message_ok_and_failed() -> None:
@@ -137,7 +154,7 @@ def test_maintain_message_ok_and_failed() -> None:
     )
     assert failed.startswith("<b>🚨 Docker cleanup failed · 2 failure(s)</b>")
     assert "<pre>a &lt;x&gt;\nb</pre>" in failed
-    assert failed.endswith("<code>tail -50 /l.log</code>")
+    assert failed.endswith("📜 Read the log: <code>tail -50 /l.log</code>")
 
 
 def test_linear_ticket_url() -> None:
